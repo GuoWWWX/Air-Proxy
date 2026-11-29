@@ -344,7 +344,7 @@ export function GroupEditor({ group, library, model, busy, save, choose, remove 
 }
 
 export function ChainEditor({ library, model, busy, save, use, remove, test }: {
-  library: Library; model: Model; busy: boolean; save: (chain: Chain, binding?: string) => void; use: (chain: Chain) => void
+  library: Library; model: Model; busy: boolean; save: (chain: Chain, binding?: string, use?: boolean) => void; use: (chain: Chain) => void
   remove: (chain: Chain) => void; test: (chain: Chain) => void
 }) {
   const [editing, setEditing] = useState<Chain>(() => library.chains.find(c => c.id === library.choice?.id) ?? library.chains[0] ?? { id: id(), inheritExitRules: false, name: '', hops: ['', ''] })
@@ -405,10 +405,13 @@ export function ChainEditor({ library, model, busy, save, use, remove, test }: {
       <Button type="button" variant="outline" disabled={editing.hops.length >= 8} onClick={() => setEditing({ ...editing, hops: [...editing.hops, ''] })}><Plus />{tr("添加一跳")}</Button>
       <Button type="button" variant="outline" disabled={!valid || busy} onClick={() => test(current)}><Zap />{tr("整链测速")}</Button>
     </div>
-    <div className="sheet-actions">
-      {active && <Tag tone="green">{tr("当前出站")}</Tag>}
-      {existing && !active && <Button type="button" variant="outline" disabled={!valid || changed || busy} onClick={() => use(current)}><Waypoints />{tr("设为出站")}</Button>}
-      <Button type="submit" className="ml-auto" variant="default" disabled={!valid || !changed || busy}><Check />{tr("保存链路")}</Button>
+    <div className="sheet-actions flex-wrap">
+      {active && !changed && <Tag tone="green">{tr("当前出站")}</Tag>}
+      {changed && <Button type="submit" variant="outline" disabled={!valid || busy}><Check />{tr("保存链路")}</Button>}
+      {(changed || !active) && <Button type="button" className="ml-auto" variant="default" disabled={!valid || busy}
+        onClick={() => changed ? save(current, binding.draft, true) : use(current)}>
+        <Waypoints />{changed ? tr('保存并使用链路') : tr('设为出站')}
+      </Button>}
     </div>
   </form>
 }

@@ -103,11 +103,7 @@ export function ChainInspector({
   const nodeById = new Map(nodes.map(node => [node.id, node]))
   const readyHops = hops.filter(id => Boolean(id && nodeById.has(id)))
   const allFilled = hops.length >= 2 && readyHops.length === hops.length
-  const chainStartHint = proxyRunning
-    ? tr('顶部可停止当前代理')
-    : proxyMode === 'direct'
-      ? tr('切换为规则或全局模式后可启动链路')
-      : undefined
+  const chainStartHint = proxyMode === 'direct' ? tr('切换为规则或全局模式后可启动链路') : undefined
   const chainOptions = chains.map(chain => ({
     value: chain.id,
     label: tr("{0}（{1} 跳）", chain.name, chain.hops.length),
@@ -518,12 +514,14 @@ export function ChainInspector({
             variant="default"
             size="sm"
             className="w-full"
-            disabled={!allFilled || saving || proxyRunning || Boolean(proxyPending) || proxyMode === 'direct'}
+            disabled={!allFilled || saving || Boolean(proxyPending) || proxyMode === 'direct'}
             aria-busy={proxyPending === 'start' || undefined}
             onClick={onStartChain}
           >
             <Play data-icon="inline-start" />
-            {proxyPending === 'start' ? tr('正在启动…') : proxyRunning ? tr('代理运行中') : tr('启动此链路')}
+            {proxyRunning
+              ? (proxyPending === 'start' ? tr('正在切换链路…') : tr('切换到此链路'))
+              : (proxyPending === 'start' ? tr('正在启动…') : tr('启动此链路'))}
           </Button>
         </div>
       </div>

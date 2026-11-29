@@ -13,7 +13,7 @@ import { DashboardPowerButton } from '@/shared/ui/DashboardPowerButton'
 import { SpinningGlobeIcon } from '@/shared/ui/SpinningGlobeIcon'
 import { idleHeights, TrafficBars, trafficHeights } from '@/shared/ui/TrafficBars'
 import { Button } from '@/shared/ui/button'
-import { bytes, membersOf, protocol, selectionName, stats, usage, type Choice, type Connection, type ExitInfo, type Group, type Library, type Mode, type Node, type Subscription, type VpnStatus, type readLibrary } from './model'
+import { bytes, isCustomNode, membersOf, protocol, selectionName, stats, usage, type Choice, type Connection, type ExitInfo, type Group, type Library, type Mode, type Node, type Subscription, type VpnStatus, type readLibrary } from './model'
 import { Empty, Tag } from './ui'
 
 export const policyLabels = { get select() { return tr('手动选择') }, get 'url-test'() { return tr('自动择优') }, get fallback() { return tr('故障转移') }, get 'load-balance'() { return tr('负载均衡') } }
@@ -722,7 +722,7 @@ export function NodeScopeSheet({
   for (const node of nodes) {
     countBySource.set(node.sourceId, (countBySource.get(node.sourceId) ?? 0) + 1)
   }
-  const customCount = countBySource.get('custom') ?? 0
+  const customCount = nodes.filter(isCustomNode).length
   const customGroups = library.groups
   const groupMemberCount = (group: Group) => membersOf(group, model, library).filter(node => allowedNodeIds.has(node.id)).length
 
@@ -1033,13 +1033,13 @@ export function Nodes({
   for (const node of nodes) {
     nodeCountBySource.set(node.sourceId, (nodeCountBySource.get(node.sourceId) ?? 0) + 1)
   }
-  const customCount = nodeCountBySource.get('custom') ?? 0
+  const customCount = nodes.filter(isCustomNode).length
   const groupNodes = (group: Group) => membersOf(group, model, library).filter(node => allowedNodeIds.has(node.id))
 
   const scopedNodes = resolved.kind === 'all'
     ? nodes
     : resolved.kind === 'source'
-      ? nodes.filter(node => node.sourceId === resolved.sourceId)
+      ? nodes.filter(node => resolved.sourceId === 'custom' ? isCustomNode(node) : node.sourceId === resolved.sourceId)
       : groupNodes(resolved.group)
 
   const query = filters.search.trim().toLocaleLowerCase()

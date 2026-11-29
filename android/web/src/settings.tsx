@@ -366,6 +366,7 @@ export function AndroidUpdatePanel({
   onIgnore,
   onInstall,
   onDismiss,
+  checkAction,
   notesMaxHeightClass = 'max-h-36',
   inSheet = false,
 }: {
@@ -377,6 +378,7 @@ export function AndroidUpdatePanel({
   onIgnore: () => void
   onInstall: () => void
   onDismiss?: () => void
+  checkAction?: ReactNode
   notesMaxHeightClass?: string
   inSheet?: boolean
 }) {
@@ -503,26 +505,16 @@ export function AndroidUpdatePanel({
           </Button>
         ) : null
 
-        if (inSheet) {
-          return (
-            <div className="sheet-actions">
-              {onDismiss && (
-                <Button type="button" variant="ghost" className="mr-auto" disabled={installing} onClick={onDismiss}>
-                  {tr('稍后')}
-                </Button>
-              )}
-              <div className="ml-auto flex items-center gap-2">
-                {secondary}
-                {primary}
-              </div>
-            </div>
-          )
-        }
-
         return (
-          <div className="flex flex-wrap items-center gap-2">
-            {primary}
+          <div className={inSheet ? 'sheet-actions mobile-update-actions' : 'mobile-update-actions'}>
+            {onDismiss && (
+              <Button type="button" variant="ghost" disabled={installing} onClick={onDismiss}>
+                {tr('稍后')}
+              </Button>
+            )}
+            {checkAction}
             {secondary}
+            {primary}
           </div>
         )
       })()}
@@ -565,6 +557,27 @@ export function AboutSettings({
     : update.phase === 'current'
       ? tr('当前已是最新版本')
       : tr('查找并应用 GitHub 上的最新 Android 更新。')
+  const checkAction = !activeTransfer && (
+    <Button type="button" variant="outline" disabled={checkBusy} onClick={checkForUpdates}>
+      <RefreshCw data-icon="inline-start" className={checkBusy ? 'motion-safe:animate-spin' : undefined} />
+      {checkBusy ? tr('正在检查更新…') : tr('检查更新')}
+    </Button>
+  )
+
+  async function checkForUpdates() {
+    setChecking(true)
+    try {
+      const next = await onCheckUpdate()
+      if (next?.phase === 'interrupted') {
+        showMessage({ type: 'error', title: diagnostic(next.message || tr('当前已是最新版本')) })
+      } else {
+        const msg = next?.version ? tr('发现新版本 Air Proxy ') + next.version : tr('当前已是最新版本')
+        showMessage({ type: next?.version ? 'info' : 'success', title: msg })
+      }
+    } finally {
+      setChecking(false)
+    }
+  }
 
   return <main className="page-scroll">
     <section className="panel about">
@@ -596,34 +609,17 @@ export function AboutSettings({
           onCancel={onCancelUpdate}
           onIgnore={onIgnoreUpdate}
           onInstall={onInstallUpdate}
+          checkAction={checkAction}
         />
       ) : (
-        update.message && (
-          <p role={update.phase === 'interrupted' ? 'alert' : 'status'} className={update.phase === 'interrupted' ? 'fine-print font-medium text-destructive' : 'fine-print'}>
-            {diagnostic(update.message)}
-          </p>
-        )
-      )}
-      {!activeTransfer && (
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={checkBusy} onClick={async () => {
-            setChecking(true)
-            try {
-              const next = await onCheckUpdate()
-              if (next?.phase === 'interrupted') {
-                showMessage({ type: 'error', title: diagnostic(next.message || tr('当前已是最新版本')) })
-              } else {
-                const msg = next?.version ? tr('发现新版本 Air Proxy ') + next.version : tr('当前已是最新版本')
-                showMessage({ type: next?.version ? 'info' : 'success', title: msg })
-              }
-            } finally {
-              setChecking(false)
-            }
-          }}>
-            <RefreshCw data-icon="inline-start" className={checkBusy ? 'motion-safe:animate-spin' : undefined} />
-            {checkBusy ? tr('正在检查更新…') : tr('检查更新')}
-          </Button>
-        </div>
+        <>
+          {update.message && (
+            <p role={update.phase === 'interrupted' ? 'alert' : 'status'} className={update.phase === 'interrupted' ? 'fine-print font-medium text-destructive' : 'fine-print'}>
+              {diagnostic(update.message)}
+            </p>
+          )}
+          {checkAction && <div className="mobile-update-actions">{checkAction}</div>}
+        </>
       )}
     </section>
   </main>

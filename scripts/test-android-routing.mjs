@@ -13,7 +13,7 @@ const vite = await createServer({
   logLevel: 'silent',
 })
 after(() => vite.close())
-const { compile, createRoutingCompiler, defaultLibrary, effectiveYaml, restoreLibrary, withoutSubscription } = await vite.ssrLoadModule('/src/model.ts')
+const { addNodeToSubscription, compile, createRoutingCompiler, defaultLibrary, effectiveYaml, isCustomNode, readLibrary, restoreLibrary, withoutSubscription } = await vite.ssrLoadModule('/src/model.ts')
 const { parseSettings } = await vite.ssrLoadModule('/src/configuration.ts')
 const { mergeAppPolicyRules, mergeStandaloneHostRule } = await vite.ssrLoadModule('@/shared/proxy/connection-policy.ts')
 const { orderedProbeIds } = await vite.ssrLoadModule('@/shared/proxy/probeOrder.ts')
@@ -44,6 +44,26 @@ const library = {
   routing: { ...defaultLibrary.routing, rules: [custom] },
 }
 const legacy = { ...library.routing, subscriptionId: 'first', inheritRules: false, fallback: { kind: 'selected' } }
+
+test('manually adding a node extends the local subscription and pins its rules and nodes', () => {
+  const first = { ...library.sources[0], url: 'https://example.test/subscription', autoUpdate: true }
+  const before = { ...library, sources: [first, ...library.sources.slice(1)] }
+  const node = { name: 'Manual', type: 'http', server: '127.0.0.1', port: 8081 }
+  const updated = addNodeToSubscription(before, first.id, node)
+  const source = updated.sources[0]
+  assert.equal(source.edited, true)
+  assert.equal(source.autoUpdate, false)
+  assert.equal(source.original, first.original)
+  assert.deepEqual(parse(source.yaml).rules, parse(first.yaml).rules)
+  assert.deepEqual(parse(source.yaml)['proxy-groups'], parse(first.yaml)['proxy-groups'])
+  const manual = readLibrary(updated).nodesById.get('first/Manual')
+  assert.equal(manual.sourceId, 'first')
+  assert.equal(isCustomNode(manual), true)
+  assert.deepEqual(manual.config, node)
+  assert.throws(() => addNodeToSubscription(updated, first.id, node))
+  const legacyEdited = { ...updated, sources: [{ ...source, autoUpdate: true }] }
+  assert.equal(restoreLibrary(legacyEdited).sources[0].autoUpdate, false)
+})
 
 test('only untouched v3 and v4 network settings adopt the new defaults', () => {
   const oldProxyDns = ['https://223.5.5.5/dns-query', 'https://1.1.1.1/dns-query']

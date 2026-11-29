@@ -89,7 +89,7 @@ interface Props {
   onChooseGroup: (id: string) => void
   onChooseNode: (id: string, groupId?: string) => void
   onEdit: (node: NodeRecord) => void
-  onAdd: () => void
+  onAdd: (sourceId?: string) => void
   onAddToGroup: (groupId: string) => void
   onChain: () => void
   onSettings: () => void
@@ -106,7 +106,7 @@ interface Props {
   totalSubscriptionCount?: number
   onShowAllSubscriptions?: () => void
   onManageSubscriptions?: () => void
-  requestedScope?: { scope: NodeScope; token: number }
+  requestedScope?: { scope: NodeScope; token: number; clearSearch?: boolean }
   visitKey?: number
   children?: ReactNode
 }
@@ -249,6 +249,7 @@ export function NodeLibrary({
     if (!requestedScope) return
     setScope(requestedScope.scope)
     setPage(1)
+    if (requestedScope.clearSearch) setSearch('')
   }, [requestedScope])
   const [pageSize, setPageSize] = useState(() => {
     const saved = Number(preferences.getItem('air.nodePageSize'))
@@ -277,7 +278,7 @@ export function NodeLibrary({
     [customSourceIds, store.library.groups, visibleSubscriptionSet],
   )
   const visibleNodes = useMemo(
-    () => store.library.nodes.filter(node => isSourceVisible(node.sourceId)),
+    () => store.library.nodes.filter(node => node.manuallyAdded || isSourceVisible(node.sourceId)),
     [customSourceIds, store.library.nodes, visibleSubscriptionSet],
   )
   const visibleLibrary = useMemo(
@@ -350,7 +351,9 @@ export function NodeLibrary({
     const sourceId = scope.kind === 'source' ? scope.sourceId : activeGroup?.sourceId
     let ordered = sourceId === undefined
       ? visibleNodes
-      : visibleNodes.filter(node => node.sourceId === sourceId)
+      : visibleNodes.filter(node => sourceId === 'custom'
+        ? node.manuallyAdded || node.sourceId === 'custom' || customSourceIds.has(node.sourceId)
+        : node.sourceId === sourceId)
     if (members) {
       const nodesById = new Map(ordered.map(node => [node.id, node]))
       ordered = [...new Set(members)]
@@ -459,7 +462,7 @@ export function NodeLibrary({
 
   function addNode() {
     if (activeCustomGroup) createGroupNode(activeCustomGroup.id)
-    else onAdd()
+    else onAdd(activeSource && !isCustomSource(activeSource) ? activeSource.id : undefined)
   }
 
   function copyNodes(ids: string[]) {
@@ -1050,13 +1053,12 @@ export function NodeLibrary({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={addNode}>
-                  <Server />
-                  {activeCustomGroup ? tr('在此分组新建节点') : tr('添加自定义节点')}
+                  <Server />{tr('新建节点')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => setGroupDialog({ kind: 'create', initialMembers: activeSelected })}
                 >
-                  <Layers />{tr("新建自定义分组")}</DropdownMenuItem>
+                  <Layers />{tr('新建分组')}</DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={onImport}>
                   <CloudDownload />{tr("导入订阅")}</DropdownMenuItem>
@@ -1129,7 +1131,7 @@ export function NodeLibrary({
                 onCollapse={() => setTreeOpen(false)}
                 onRefreshSource={onRefreshSource}
                 onEditYaml={onEditYaml}
-                onAddCustom={onAdd}
+                onAddCustom={() => onAdd()}
                 onSelectGroupNodes={memberIds => {
                   const wasSelecting = selecting
                   setSelecting(true)
@@ -1783,13 +1785,12 @@ export function NodeLibrary({
                     <ClipboardPaste />{tr("粘贴节点")}</ContextMenuItem>
                 )}
                 <ContextMenuItem onClick={addNode}>
-                  <Plus />
-                  {activeCustomGroup ? tr('在此分组新建节点') : tr('添加自定义节点')}
+                  <Plus />{tr('新建节点')}
                 </ContextMenuItem>
                 <ContextMenuItem
                   onClick={() => setGroupDialog({ kind: 'create', initialMembers: activeSelected })}
                 >
-                  <Layers />{tr("新建自定义分组")}</ContextMenuItem>
+                  <Layers />{tr('新建分组')}</ContextMenuItem>
                 <ContextMenuSub>
                   <ContextMenuSubTrigger>
                     <LayoutGrid />{tr("视图与密度")}</ContextMenuSubTrigger>

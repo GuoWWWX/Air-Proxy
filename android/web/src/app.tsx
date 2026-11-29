@@ -18,7 +18,7 @@ import { useSubscriptionOrder } from '@/shared/proxy/useSubscriptionOrder'
 import { copySubscriptionText, native, onAndroid } from './bridge'
 import { waitForProxyPowerAnimation } from '@/shared/ui/ProxyPowerButton'
 import { ConnectionPolicySheet } from './connection-policy'
-import { id as createId, remoteSubscriptionName, type SubscriptionDownload, canStart, createRoutingCompiler, defaultLibrary, effectiveYaml, membersOf, readLibrary, restoreLibrary, selection, withoutSubscription, yamlProfile, type compile, type Chain, type Choice, type Connection, type ExitInfo, type Group, type Library, type Mode, type Node, type Subscription, type ProbeSample, type VpnStatus } from './model'
+import { id as createId, remoteSubscriptionName, type SubscriptionDownload, addNodeToSubscription, canStart, createRoutingCompiler, defaultLibrary, effectiveYaml, isCustomNode, membersOf, readLibrary, restoreLibrary, selection, withoutSubscription, yamlProfile, type compile, type Chain, type Choice, type Connection, type ExitInfo, type Group, type Library, type Mode, type Node, type Subscription, type ProbeSample, type VpnStatus } from './model'
 import { Connections, Home, NodeDensitySheet, Nodes, NodeScopeSheet, Subscriptions, type ChainMeasurement, type MobileNodeDensity, type MobileNodeScope, type PendingImport } from './views'
 import { ChainEditor, GroupEditor, ImportView, NodeEditor, YamlEditor, type SubscriptionImportRequest } from './workflows'
 import { BottomNavigation, Empty, Header, Row, Sheet, Tag } from './ui'
@@ -29,7 +29,7 @@ type Screen =
   | { kind: 'import' | 'yaml'; id?: string }
   | { kind: SettingsPage }
 type Dialog =
-  | { kind: 'node'; node?: Node }
+  | { kind: 'node'; node?: Node; groupId?: string; sourceId?: string }
   | { kind: 'group'; group?: Group }
   | { kind: 'scope' | 'nodeDensity' }
   | { kind: 'source' | 'deleteSource'; id: string }
@@ -200,7 +200,7 @@ export function App() {
     [sortedSources, visibleSourceSet],
   )
   const visibleLibraryNodes = useMemo(
-    () => model.nodes.filter(node => node.sourceId === 'custom' || visibleSourceSet.has(node.sourceId)),
+    () => model.nodes.filter(node => isCustomNode(node) || visibleSourceSet.has(node.sourceId)),
     [model.nodes, visibleSourceSet],
   )
   const hiddenSubscriptionCount = Math.max(0, sortedSources.length - visibleSources.length)
@@ -859,7 +859,7 @@ export function App() {
 
     const jobs = targets.map(async source => {
       const matches = (item: Subscription) => item.id === source.id && item.updated === source.updated &&
-        item.url === source.url && (!automatic || item.autoUpdate !== false)
+        item.url === source.url && (!automatic || (!item.edited && item.autoUpdate !== false))
       try {
         const staged = automatic ? await native<SubscriptionDownload | null>('stagedSubscription', {
           id: source.id, url: source.url, updated: source.updated,
@@ -929,7 +929,7 @@ export function App() {
     function check() {
       if (working.current || document.hidden || Date.now() < nextAutoCheck.current) return
       const now = Date.now()
-      const due = library.sources.filter(source => source.url && source.autoUpdate !== false &&
+      const due = library.sources.filter(source => source.url && !source.edited && source.autoUpdate !== false &&
         now >= source.updated + (source.customHours ?? source.intervalHours ?? 24) * 3_600_000 &&
         now >= (source.attempted ?? 0) + 900_000)
       if (due.length) { nextAutoCheck.current = now + 60_000; refresh(due, true) }
@@ -970,7 +970,9 @@ export function App() {
   function updateSource(id: string, patch: Partial<Subscription>, live: boolean) {
     return enqueueWrite(async () => {
       const latest = current.current
-      if (!latest.sources.some(src => src.id === id)) throw new Error(tr('订阅已不存在'))
+      const source = latest.sources.find(src => src.id === id)
+      if (!source) throw new Error(tr('订阅已不存在'))
+      if (source.edited && patch.autoUpdate === true) throw new Error(tr('请先恢复订阅原文，再开启自动更新'))
       await save({ ...latest, sources: latest.sources.map(src => src.id === id ? { ...src, ...patch } : src) }, live)
     })
   }
@@ -984,8 +986,31 @@ export function App() {
     return <RuleBindingPicker sources={library.sources} catalog={library.routing.ruleLibrary} disabled={busy}
       value={library.routing.ruleLibrary?.bindings[owner] ?? ''} change={value => void task(() => commit(latest => withBinding(latest, owner, value)))} />
   }
-  function saveNode(node: Node, binding?: string) {
-    void task(async () => { await commit(latest => withBinding(nextNode(node, latest), 'node:' + node.id, binding)); setDialog(undefined); notice(tr('节点已保存')) })
+  function saveNode(node: Node, binding?: string, created = false, groupId?: string, sourceId?: string) {
+    void task(async () => {
+      const nodeId = sourceId ? sourceId + '/' + node.config.name : node.id
+      await commit(latest => {
+        const next = sourceId ? addNodeToSubscription(latest, sourceId, node.config) : nextNode(node, latest)
+        const group = groupId && next.groups.find(item => item.id === groupId && !item.sourceId && !item.automatic)
+        const groups = group && !group.members.includes(node.id)
+          ? next.groups.map(item => item.id === groupId ? { ...item, members: [...item.members, node.id] } : item)
+          : next.groups
+        return withBinding({ ...next, groups }, 'node:' + nodeId, binding)
+      })
+      if (created) {
+        setNodeScope(groupId ? { kind: 'group', groupId } : { kind: 'source', sourceId: sourceId ?? 'custom' })
+        setSearch('')
+        setChecked([])
+      }
+      setDialog(undefined)
+      notice(tr('节点已保存'))
+    })
+  }
+
+  function openNewNode() {
+    const group = nodeScope.kind === 'group' ? model.groups.find(item => item.id === nodeScope.groupId) : undefined
+    const sourceId = nodeScope.kind === 'source' && nodeScope.sourceId !== 'custom' ? nodeScope.sourceId : group?.sourceId
+    setDialog({ kind: 'node', sourceId, groupId: group && !group.sourceId && !group.automatic ? group.id : undefined })
   }
 
   function removeNode(node: Node) {
@@ -1515,7 +1540,7 @@ export function App() {
             detail={() => go('nodes')} importSub={importSub} /></>
         break
       case 'nodes':
-        page = <><Header icon="nodes" animateKey="tab:nodes" statusPhase={currentPhase} title={tr("节点库")} action={<Button variant="default" onClick={() => setDialog({ kind: 'node' })}><Plus />{tr("添加节点")}</Button>} />{nodePage(visibleLibraryNodes, visibleSources, true, nodeScope, setNodeScope, hiddenSubscriptionCount)}</>
+        page = <><Header icon="nodes" animateKey="tab:nodes" statusPhase={currentPhase} title={tr("节点库")} action={<Button variant="default" onClick={openNewNode}><Plus />{tr("添加节点")}</Button>} />{nodePage(visibleLibraryNodes, visibleSources, true, nodeScope, setNodeScope, hiddenSubscriptionCount)}</>
         break
       case 'connections':
         page = <><Header icon="connections" animateKey="tab:connections" statusPhase={currentPhase} title={tr("连接日志")} action={<Button variant="default" disabled={busy} onClick={() => {
@@ -1543,8 +1568,11 @@ export function App() {
   let sheetTitle = ''
   if (dialog?.kind === 'node') {
     const node = dialog.node
-    sheetTitle = node ? tr('编辑节点') : tr('添加自定义节点')
-    sheet = <NodeEditor node={node} library={library} busy={busy} save={saveNode} test={draft => void task(() => measure([draft.id], nextNode(draft), false, { notify: 'nodeTest' }))}
+    const sourceId = dialog.sourceId
+    sheetTitle = node ? tr('编辑节点') : sourceId ? tr('在订阅中新建节点') : tr('添加自定义节点')
+    sheet = <NodeEditor node={node} library={library} busy={busy} save={(draft, binding) => saveNode(draft, binding, !node, dialog.groupId, sourceId)} test={draft => void task(() => sourceId
+      ? measure([sourceId + '/' + draft.config.name], addNodeToSubscription(current.current, sourceId, draft.config), false, { notify: 'nodeTest' })
+      : measure([draft.id], nextNode(draft), false, { notify: 'nodeTest' }))}
       reset={node && (library.edits[node.id] || library.routing.ruleLibrary?.bindings['node:' + node.id]) ? () => void task(async () => {
         await commit(latest => {
           const edits = { ...latest.edits }; delete edits[node.id]
@@ -1571,7 +1599,14 @@ export function App() {
   } else if (dialog?.kind === 'chain') {
     sheetTitle = tr('链路')
     sheet = <ChainEditor library={library} model={model} busy={busy}
-      save={(chain, binding) => void task(async () => { await enqueueWrite(() => save(withBinding(chainLibrary(chain), 'chain:' + chain.id, binding))); notice(tr('链路已保存')) })}
+      save={(chain, binding, use) => void task(async () => {
+        await commit(latest => {
+          const next = withBinding(chainLibrary(chain, latest), 'chain:' + chain.id, binding)
+          return use ? { ...next, choice: { type: 'chain', id: chain.id } } : next
+        })
+        if (use) setDialog(undefined)
+        notice(tr('链路已保存'))
+      })}
       use={chain => choose({ type: 'chain', id: chain.id })}
       remove={chain => confirm(tr('删除链路「{0}」', chain.name), () => void task(async () => {
         await commit(latest => withBinding({ ...latest, chains: latest.chains.filter(c => c.id !== chain.id) }, 'chain:' + chain.id, ''))

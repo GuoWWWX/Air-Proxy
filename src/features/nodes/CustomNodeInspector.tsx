@@ -13,6 +13,7 @@ import { air, type CustomNodeInput, type CustomProtocol } from '@/platform/deskt
 
 interface Props {
   nodeId?: string
+  sourceId?: string
   groupName?: string
   kernelPath: string
   onClose: () => void
@@ -30,6 +31,7 @@ const protocols: readonly { value: CustomProtocol; label: string }[] = [
 
 export function CustomNodeInspector({
   nodeId,
+  sourceId,
   groupName,
   kernelPath,
   onClose,
@@ -142,7 +144,7 @@ export function CustomNodeInspector({
       if (!savedId) {
         const payload = buildPayload()
         if (!payload) return
-        savedId = await air.saveCustomNode(payload)
+        savedId = await air.saveCustomNode(payload, sourceId)
       }
       await binding.save(savedId)
       await onSaved(savedId)
@@ -187,7 +189,7 @@ export function CustomNodeInspector({
             <Network className="size-3.5" />
           </span>
           <h2 className="text-sm font-semibold text-foreground">
-            {nodeId ? tr('编辑自定义节点') : groupName ? tr('在分组中新建节点') : tr('添加自定义节点')}
+            {nodeId ? tr('编辑自定义节点') : sourceId ? tr('在订阅中新建节点') : groupName ? tr('在分组中新建节点') : tr('添加自定义节点')}
           </h2>
         </div>
         <Button type="button" variant="ghost" size="icon-sm" aria-label={tr("关闭自定义节点")} onClick={onClose}>

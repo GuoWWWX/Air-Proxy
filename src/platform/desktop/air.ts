@@ -60,6 +60,7 @@ export interface NodeRecord {
   server: string
   port: number
   subscriptionNotice?: boolean
+  manuallyAdded?: boolean
   status: 'available' | 'timeout' | 'unreachable' | null
   latestMs: number | null
   averageMs: number | null
@@ -205,7 +206,7 @@ export type ProxyModeAction =
   | { action: 'systemProxy' | 'tun'; enabled: boolean }
 
 export type ProxyAction =
-  | { action: 'start'; kernelPath: string; target: ProxyTarget }
+  | { action: 'start'; kernelPath: string; target: ProxyTarget; switchRunning?: boolean }
   | { action: 'selectGroup'; id: string }
   | { action: 'selectNode'; id: string; groupId?: string }
   | { action: 'stop' }
@@ -296,7 +297,7 @@ const tauriAir = {
   editNode: (edit: NodeEdit) => invoke<void>('edit_node', { edit }),
   resetNode: (id: string) => invoke<void>('reset_node', { id }),
   customNode: (id: string) => invoke<CustomNodeInput>('custom_node', { id }),
-  saveCustomNode: (input: CustomNodeInput) => invoke<string>('save_custom_node', { input }),
+  saveCustomNode: (input: CustomNodeInput, sourceId?: string) => invoke<string>('save_custom_node', { input, sourceId }),
   deleteCustomNode: (id: string) => invoke<void>('delete_custom_node', { id }),
   testCustomNode: (kernelPath: string, input: CustomNodeInput) =>
     invoke<number>('test_custom_node', { kernelPath, input }),

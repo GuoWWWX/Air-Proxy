@@ -10,8 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::TcpListener,
+    io::{copy_bidirectional, AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
     task::JoinHandle,
 };
 
@@ -56,6 +56,37 @@ async fn proxy(body: &'static str) -> (u16, JoinHandle<()>) {
             }
         }),
     )
+}
+
+async fn relay() -> (u16, JoinHandle<()>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let worker = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let Some(destination) = line
+                    .strip_prefix("CONNECT ")
+                    .and_then(|rest| rest.split_whitespace().next())
+                else {
+                    return;
+                };
+                let mut upstream = TcpStream::connect(destination).await.unwrap();
+                while !line.is_empty() && line != "\r\n" {
+                    line.clear();
+                    stream.read_line(&mut line).await.unwrap();
+                }
+                stream
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await
+                    .unwrap();
+                copy_bidirectional(&mut stream, &mut upstream).await.unwrap();
+            });
+        }
+    });
+    (port, worker)
 }
 
 #[tokio::test]
@@ -130,6 +161,33 @@ async fn switches_a_loaded_node_and_mode_without_restarting_the_kernel() {
         serde_json::to_value(runtime.status().await.unwrap()).unwrap()["sessionId"],
         session
     );
+    let (relay_port, relay_worker) = relay().await;
+    let chain_source = parse("chain".into(), "Chain".into(), &format!(
+        "proxies: [{{name: Relay, type: http, server: 127.0.0.1, port: {relay_port}}}, {{name: A, type: http, server: 127.0.0.1, port: {a}}}, {{name: B, type: http, server: 127.0.0.1, port: {b}}}]"
+    )).unwrap();
+    for (index, expected) in [(2, "second"), (1, "first")] {
+        let target = StartTarget::Chain {
+            id: None,
+            inherit_exit_rules: Some(false),
+            name: "Live chain".into(),
+            hops: [0, index].map(|index| chain_source.nodes[index].id.clone()).to_vec(),
+        };
+        let config = compile(
+            Mode::Global,
+            &RoutingConfig::default(),
+            std::slice::from_ref(&chain_source),
+            None,
+            &target,
+        )
+        .unwrap();
+        runtime.select_node(config).await.unwrap();
+        assert_eq!(request().await.unwrap().text().await.unwrap(), expected);
+        let status = serde_json::to_value(runtime.status().await.unwrap()).unwrap();
+        assert_eq!(status["sessionId"], session);
+        assert_eq!(status["port"], port);
+        assert_eq!(status["target"]["kind"], "chain");
+    }
+    relay_worker.abort();
     // Both subscriptions use the same names. A global override keeps using the
     // first subscription while unmatched connections follow the selected one.
     let sources = [("one", a), ("two", b)].map(|(id, port)| {

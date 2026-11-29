@@ -5,6 +5,7 @@ import type { ProxyMode } from '@/shared/proxy/state'
 import { compileRule, defaultMobileNetwork, defaultRouting, dnsConfiguration, ipPrefix, localHostRecords, routingFallback, type MobileNetwork, type MobileRouting, type RouteTarget } from './configuration'
 
 import { repairSubscriptionNames, subscriptionLabel } from '@/shared/proxy/subscription-name'
+import { appendSubscriptionNode, subscriptionNodeMarker } from '@/shared/proxy/subscription-node'
 
 export type Mode = ProxyMode
 export type Theme = 'system' | 'light' | 'dark'
@@ -51,6 +52,11 @@ export interface Node {
   id: string
   sourceId: string
   config: Proxy
+  manuallyAdded?: boolean
+}
+
+export function isCustomNode(node: Node) {
+  return node.sourceId === 'custom' || node.manuallyAdded === true
 }
 export interface Group {
   id: string
@@ -137,8 +143,8 @@ export function restoreLibrary(saved: Partial<Library> & {
   }
   const editedNodes = [...Object.keys(library.edits), ...library.hiddenNodes]
   library.sources = repairSubscriptionNames(library.sources).map(source => ({
-    ...source, autoUpdate: Boolean(source.url) && (source.autoUpdate ??
-      (!source.edited && !editedNodes.some(id => id.startsWith(source.id + '/')))),
+    ...source, autoUpdate: Boolean(source.url) && !source.edited && (source.autoUpdate ??
+      !editedNodes.some(id => id.startsWith(source.id + '/'))),
   }))
   return { ...library, routing: reconcileRouting(library, readLibrary(library)) }
 }
@@ -217,6 +223,7 @@ export function yamlProfile(text: string) {
   if (!Array.isArray(profile.proxies) || profile.proxies.length === 0) throw new Error(tr('未找到 Clash YAML 节点'))
   const nodes: Proxy[] = []
   const names = new Set<string>()
+  const manuallyAdded = new Set<string>()
   let skipped = 0
   for (const raw of profile.proxies) {
     const row = record(raw)
@@ -228,11 +235,22 @@ export function yamlProfile(text: string) {
       continue
     }
     names.add(name)
+    if (row[subscriptionNodeMarker] === true) manuallyAdded.add(name)
     const config = Object.fromEntries(Object.entries(row).filter(([key]) => nodeFields.has(key)))
     nodes.push({ ...config, name, type, server: server.trim(), port })
   }
   if (!nodes.length) throw new Error(tr('这份订阅没有 Air Proxy 支持的节点'))
-  return { profile, nodes, skipped }
+  return { profile, nodes, skipped, manuallyAdded }
+}
+
+export function addNodeToSubscription(library: Library, sourceId: string, node: Proxy): Library {
+  const source = library.sources.find(item => item.id === sourceId)
+  if (!source) throw new Error(tr('订阅已不存在'))
+  const yaml = appendSubscriptionNode(source.yaml, node)
+  yamlProfile(yaml)
+  return { ...library, sources: library.sources.map(item =>
+    item === source ? { ...item, yaml, extendedYaml: undefined, edited: true, autoUpdate: false } : item,
+  ) }
 }
 
 const parsedSubscriptions = new WeakMap<Subscription, ReturnType<typeof yamlProfile>>()
@@ -249,7 +267,7 @@ export function readLibrary(library: Library) {
     }
     profiles.set(source.id, parsed)
     const sourceNodes = parsed.nodes
-      .map(config => ({ id: source.id + '/' + config.name, sourceId: source.id, config }))
+      .map(config => ({ id: source.id + '/' + config.name, sourceId: source.id, config, manuallyAdded: parsed.manuallyAdded.has(config.name) }))
       .filter(node => !library.hiddenNodes.includes(node.id))
     nodes.push(...sourceNodes.map(node => ({ ...node, config: library.edits[node.id] ?? node.config })))
     const imported = parsed.profile['proxy-groups']

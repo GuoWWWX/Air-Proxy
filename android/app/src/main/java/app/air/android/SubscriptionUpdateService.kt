@@ -27,8 +27,8 @@ internal object SubscriptionUpdates {
         val hidden = library.optJSONArray("hiddenNodes")
         val changed = edits + (0 until (hidden?.length() ?: 0)).map { hidden!!.getString(it) }
         return (0 until sources.length()).map { sources.getJSONObject(it) }.filter { source ->
-            val legacy = !source.optBoolean("edited") && changed.none { it.startsWith(source.getString("id") + "/") }
-            !source.isNull("url") && source.optBoolean("autoUpdate", legacy)
+            val legacy = changed.none { it.startsWith(source.getString("id") + "/") }
+            !source.isNull("url") && !source.optBoolean("edited") && source.optBoolean("autoUpdate", legacy)
         }
     }
 

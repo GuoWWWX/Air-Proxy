@@ -76,24 +76,13 @@ internal object Core {
     fun applyNetwork(context: Context, plan: JSONObject) {
         val previous = checkNotNull(profile) { "Mihomo 尚未启动" }
         val next = Profile(plan, configFor(plan))
-        val modeChanged = previous.mode != next.mode
-        val outboundChanged = previous.selected.optString("GLOBAL") != next.selected.optString("GLOBAL")
         if (sameConfig(previous, next)) {
             updateOutbound(previous, next)
             profile = next
-            if (modeChanged) {
-                runCatching { action("closeAllConnections") }
-            } else if (outboundChanged) {
-                closeProxiedConnections()
-            }
-            return
+        } else {
+            applyFull(context, next, previous)
         }
-        applyFull(context, next, previous)
-        if (modeChanged) {
-            runCatching { action("closeAllConnections") }
-        } else if (outboundChanged) {
-            closeProxiedConnections()
-        }
+        refreshConnections(previous, next)
     }
 
     fun applyLive(context: Context, plan: JSONObject) {
@@ -109,22 +98,42 @@ internal object Core {
             if (previous.plan.has(key)) plan.put(key, previous.plan.get(key)) else plan.remove(key)
         }
         val next = Profile(plan, configFor(plan))
-        val modeChanged = previous.mode != next.mode
-        val outboundChanged = previous.selected.optString("GLOBAL") != next.selected.optString("GLOBAL")
         if (sameConfig(previous, next) && runCatching { updateOutbound(previous, next) }.isSuccess) {
             profile = next
-            if (modeChanged) {
-                runCatching { action("closeAllConnections") }
-            } else if (outboundChanged) {
-                closeProxiedConnections()
-            }
+        } else {
+            applyFull(context, next, previous)
+        }
+        refreshConnections(previous, next)
+    }
+
+    private fun refreshConnections(previous: Profile, next: Profile) {
+        if (previous.mode != next.mode) {
+            runCatching { action("closeAllConnections") }
             return
         }
-        applyFull(context, next, previous)
-        if (modeChanged) {
-            runCatching { action("closeAllConnections") }
-        } else if (outboundChanged) {
-            closeProxiedConnections()
+        // An existing direct connection is pinned to its old route until it reconnects.
+        val rulesChanged = next.mode == "rule" && listOf("rules", "rule-providers").any { key ->
+            previous.config.opt(key)?.toString() != next.config.opt(key)?.toString()
+        }
+        val outboundChanged = previous.selected.optString("GLOBAL") != next.selected.optString("GLOBAL") ||
+            selectedProxyPath(previous) != selectedProxyPath(next)
+        if (rulesChanged || outboundChanged) {
+            closeRoutedConnections(includeDirect = rulesChanged)
+        }
+    }
+
+    private fun selectedProxyPath(profile: Profile): List<String> {
+        val proxies = profile.config.optJSONArray("proxies") ?: return emptyList()
+        val byName = (0 until proxies.length()).mapNotNull(proxies::optJSONObject)
+            .associateBy { it.optString("name") }
+        val seen = HashSet<String>()
+        return buildList {
+            var name = profile.selected.optString("GLOBAL")
+            while (seen.add(name)) {
+                val proxy = byName[name] ?: break
+                add(proxy.toString())
+                name = proxy.optString("dialer-proxy")
+            }
         }
     }
 
@@ -137,14 +146,14 @@ internal object Core {
         return data.optJSONArray("connections") ?: JSONArray()
     }
 
-    private fun closeProxiedConnections() {
+    private fun closeRoutedConnections(includeDirect: Boolean) {
         runCatching {
             val connections = connectionRows()
             for (index in 0 until connections.length()) {
                 val conn = connections.optJSONObject(index) ?: continue
                 if (conn.optJSONObject("metadata")?.optString("type").equals("inner", ignoreCase = true)) continue
                 val leaf = conn.optJSONArray("chains")?.optString(0).orEmpty()
-                if (!leaf.equals("DIRECT", ignoreCase = true)) {
+                if (includeDirect || !leaf.equals("DIRECT", ignoreCase = true)) {
                     val id = conn.optString("id")
                     if (id.isNotEmpty()) runCatching { action("closeConnection", id) }
                 }

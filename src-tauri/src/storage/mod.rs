@@ -363,6 +363,8 @@ impl Store {
         if changed == 0 {
             return Err("订阅已不存在".into());
         }
+        tx.execute("UPDATE subscription_updates SET enabled=0 WHERE source_id=?1", [source_id])
+            .map_err(|_| "无法暂停订阅更新")?;
         tx.commit().map_err(|_| "无法保存 YAML")?;
         self.documents.after_commit(&mut db);
         Ok(())

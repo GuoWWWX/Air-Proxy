@@ -272,7 +272,8 @@ export function useProxy(onError: (error: unknown) => void, options?: { liveTele
 
   function control(action: ProxyAction) {
     const isPower = action.action === 'start' || action.action === 'stop'
-    const startedAt = isPower ? performance.now() : 0
+    const animatePower = isPower && !(action.action === 'start' && action.switchRunning && status.running)
+    const startedAt = animatePower ? performance.now() : 0
     if ((action.action === 'selectNode' || action.action === 'selectGroup')) {
       if (powerBusy.current || nodeBusy.current) return Promise.resolve(undefined)
       nodeBusy.current = true
@@ -294,7 +295,7 @@ export function useProxy(onError: (error: unknown) => void, options?: { liveTele
       try {
         const next = await air.proxyControl(action)
         if (!mounted.current) return
-        if (isPower && !document.hidden && (action.action === 'stop' || next.running)) {
+        if (animatePower && !document.hidden && (action.action === 'stop' || next.running)) {
           await waitForProxyPowerAnimation(action.action, startedAt)
           if (!mounted.current) return
         }

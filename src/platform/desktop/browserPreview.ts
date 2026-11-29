@@ -1,5 +1,6 @@
 import { resolveRules } from '@/shared/proxy/rule-library'
 import { subscriptionLabel } from '@/shared/proxy/subscription-name'
+import { appendSubscriptionNode } from '@/shared/proxy/subscription-node'
 import type {
   CustomGroup,
   CustomGroupInput,
@@ -806,15 +807,27 @@ export const browserAir = {
     }
   },
 
-  saveCustomNode: async (input: CustomNodeInput): Promise<string> => {
+  saveCustomNode: async (input: CustomNodeInput, sourceId?: string): Promise<string> => {
     await sleep(180)
     const name = input.name.trim()
     const server = input.server.trim()
     if (!name || !server || input.port < 1 || input.port > 65535) {
       throw new Error('请填写节点名称、服务器地址和有效端口')
     }
+    const subscription = sourceId ? state.sources.find(item => item.id === sourceId) : undefined
+    if (sourceId && !subscription) throw new Error('订阅已不存在')
+    if (subscription) {
+      const doc = state.yamls[subscription.id]
+      doc.local = appendSubscriptionNode(doc.local ?? doc.original, {
+        name, server, port: input.port, type: input.protocol === 'https' ? 'http' : input.protocol,
+        ...(input.protocol === 'https' && { tls: true }),
+        ...(input.username && { username: input.username }),
+        ...(input.password && { password: input.password }),
+      })
+      if (subscription.details) subscription.details.autoUpdate = false
+    }
     let customSource = state.sources.find(item => item.id === 'custom')
-    if (!customSource) {
+    if (!subscription && !customSource) {
       customSource = {
         id: 'custom',
         name: '自定义',
@@ -842,8 +855,9 @@ export const browserAir = {
     state.nodes.push({
       record: {
         id,
-        sourceId: 'custom',
-        source: '自定义',
+        sourceId: subscription?.id ?? 'custom',
+        source: subscription?.name ?? '自定义',
+        manuallyAdded: Boolean(subscription),
         name,
         protocol: input.protocol,
         server,
@@ -1020,12 +1034,16 @@ export const browserAir = {
     switch (request.action) {
       case 'start': {
         const target = request.target
+        const switching = proxyState.running
+        if (switching && !(request.switchRunning && target.kind === 'chain')) break
         const nodes = target.kind === 'chain' ? resolveDemoChain(target.hops)
           : target.kind === 'node' ? resolveDemoNodes([target.id]) : []
         const hops = nodes.map(({ id, name, protocol, source }) => ({ id, name, protocol, source }))
         const name = (target.kind === 'chain' || target.kind === 'group' ? target.name.trim() : '')
           || hops.map(hop => hop.name).join(' → ') || '按分流规则'
-        proxyState = { ...proxyState, target, running: true, port: 7897, sessionId: crypto.randomUUID(), outbound: { name, hops } }
+        proxyState = { ...proxyState, target, outbound: { name, hops } }
+        if (switching) break
+        proxyState = { ...proxyState, running: true, port: 7897, sessionId: crypto.randomUUID() }
         telemetryState.lastSampledAt = 0
         telemetryState.uploadTotal = 0
         telemetryState.downloadTotal = 0

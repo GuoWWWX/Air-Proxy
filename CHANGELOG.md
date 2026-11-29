@@ -1,6 +1,13 @@
 # 更新日志 / Changelog
 
-本文档遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，并采用[语义化版本](https://semver.org/lang/zh-CN/)控制版本号。详细发行说明请见 [`docs/版本发布/`](./docs/版本发布/1.1.7.md) 与 [GitHub Releases](https://github.com/GuoWWWX/Air-Proxy/releases)。
+本文档遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，并采用[语义化版本](https://semver.org/lang/zh-CN/)控制版本号。详细发行说明请见 [`docs/版本发布/`](./docs/版本发布/1.1.8.md) 与 [GitHub Releases](https://github.com/GuoWWWX/Air-Proxy/releases)。
+
+## [1.1.8] - 2026-11-29
+
+- 从订阅中手动添加的节点写入本地 YAML，并显示在「自定义节点」。本地 YAML 有修改的订阅会暂停自动更新，保留当前节点和分流规则。
+- Windows 支持在 TUN 运行时切换链路，节点库新增菜单简化为「新建节点」「新建分组」「导入订阅」。
+- Android 支持保存并立即使用链路。分流规则变更后，受影响的旧连接会重新按当前规则选路。
+- Android 更新卡片和弹窗的底部按钮统一靠右横排。
 
 ## [1.1.7] - 2026-11-28
 

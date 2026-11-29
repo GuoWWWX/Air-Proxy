@@ -7,6 +7,9 @@ impl Store {
             self.node_overrides()?.into_iter().map(|n| n.id).collect();
         let mut db = self.connection()?;
         let tx = db.transaction().map_err(|_| "无法迁移订阅更新计划")?;
+        tx.execute("UPDATE subscription_updates SET enabled=0 WHERE source_id IN
+            (SELECT id FROM sources WHERE encrypted_local_yaml IS NOT NULL)", [])
+            .map_err(|_| "无法暂停订阅更新")?;
         for s in sources {
             let clean = !s.nodes.iter().any(|n| modified.contains(&n.id));
             tx.execute("INSERT OR IGNORE INTO subscription_updates(source_id,enabled)
@@ -28,11 +31,15 @@ impl Store {
         let rows = self
             .connection()?
             .execute(
-                "UPDATE subscription_updates SET enabled=?2,custom_hours=?3 WHERE source_id=?1",
+                "UPDATE subscription_updates SET enabled=?2,custom_hours=?3 WHERE source_id=?1
+                 AND (NOT ?2 OR NOT EXISTS (SELECT 1 FROM sources WHERE id=?1 AND encrypted_local_yaml IS NOT NULL))",
                 params![id, enabled, hours],
             )
             .map_err(|_| "无法修改订阅自动更新")?;
         if rows == 0 {
+            if enabled && self.source_document(id).is_ok_and(|document| document.local.is_some()) {
+                return Err("请先恢复订阅原文，再开启自动更新".into());
+            }
             return Err("此来源没有可更新的链接".into());
         }
         Ok(())
@@ -40,8 +47,9 @@ impl Store {
 
     pub fn due_subscriptions(&self) -> AirResult<Vec<String>> {
         let db = self.connection()?;
-        let mut q = db.prepare("SELECT d.source_id FROM source_details d JOIN subscription_updates u USING(source_id)
-            WHERE u.enabled AND d.encrypted_url IS NOT NULL AND d.updated_at+COALESCE(u.custom_hours,u.hours)*3600000<=?1 AND u.attempted+900000<=?1
+        let mut q = db.prepare("SELECT d.source_id FROM source_details d JOIN subscription_updates u USING(source_id) JOIN sources s ON s.id=d.source_id
+            WHERE u.enabled AND s.encrypted_local_yaml IS NULL AND d.encrypted_url IS NOT NULL
+                AND d.updated_at+COALESCE(u.custom_hours,u.hours)*3600000<=?1 AND u.attempted+900000<=?1
             ORDER BY d.updated_at").map_err(|_| "无法读取更新计划")?;
         let rows = q
             .query_map([now_ms()], |r| r.get(0))
@@ -235,6 +243,8 @@ mod tests {
         store
             .save_local_yaml("edited", &download("local.example").yaml)
             .unwrap();
+        assert_eq!(store.source_details().unwrap()["edited"].auto_update, Some(false));
+        assert!(store.set_subscription_update("edited", true, Some(2)).is_err());
         store
             .connection()
             .unwrap()
@@ -252,9 +262,6 @@ mod tests {
         assert_eq!(d["edited"].auto_update, Some(false));
         assert_eq!(d["file"].auto_update, None);
         store
-            .set_subscription_update("edited", true, Some(2))
-            .unwrap();
-        store
             .save_source(
                 "edited",
                 "edited",
@@ -266,6 +273,9 @@ mod tests {
         let doc = store.source_document("edited").unwrap();
         assert!(doc.original.contains("fresh.example"));
         assert!(doc.local.unwrap().contains("local.example"));
+        assert_eq!(store.source_details().unwrap()["edited"].auto_update, Some(false));
+        store.use_original_yaml("edited").unwrap();
+        store.set_subscription_update("edited", true, Some(2)).unwrap();
         let d = store.source_details().unwrap();
         assert_eq!(d["edited"].custom_hours, Some(2));
         assert_eq!(d["edited"].interval_hours, Some(8));

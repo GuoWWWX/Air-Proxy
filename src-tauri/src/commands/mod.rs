@@ -844,6 +844,7 @@ pub struct NodeView {
     server: String,
     port: u16,
     subscription_notice: bool,
+    manually_added: bool,
     #[serde(flatten)]
     metrics: NodeMetrics,
 }
@@ -937,6 +938,7 @@ pub async fn library(state: State<'_, Arc<App>>) -> AirResult<Snapshot> {
                 server: node.server.clone(),
                 port: node.port,
                 subscription_notice: node.is_subscription_notice(),
+                manually_added: node.manually_added,
                 metrics: NodeMetrics::new(
                     node.id.clone(),
                     library.probe_revisions[&node.id].clone(),
@@ -1508,6 +1510,7 @@ fn serialize_custom_entries(entries: Vec<Value>) -> AirResult<String> {
 pub async fn save_custom_node(
     state: State<'_, Arc<App>>,
     input: CustomNodeInput,
+    source_id: Option<String>,
 ) -> AirResult<String> {
     let mapping = custom_node_mapping(&input)?;
     let next_name = mapping["name"]
@@ -1515,6 +1518,14 @@ pub async fn save_custom_node(
         .ok_or("请输入有效的节点名称")?
         .to_owned();
     let _edit = state.edits.lock().await;
+    if let Some(source_id) = source_id.filter(|id| id != CUSTOM_SOURCE_ID) {
+        let document = state.store.source_document(&source_id)?;
+        let yaml = subscriptions::add_custom_node(document.local.as_deref().unwrap_or(&document.original), mapping)?;
+        validate_yaml(yaml.clone())?;
+        state.store.save_local_yaml(&source_id, &yaml)?;
+        state.reload().await?;
+        return Ok(digest(format!("{source_id}\0{next_name}")));
+    }
     let mut entries = load_custom_entries(&state.store)?;
     let existing_id = input.id.as_deref().filter(|id| !id.trim().is_empty());
     let target_index = if let Some(id) = existing_id {
@@ -1988,10 +1999,16 @@ pub async fn execute_proxy_control(
         ProxyAction::Start {
             kernel_path,
             target,
+            switch_running,
         } => {
-            if !runtime.status().await?.running {
+            let running = runtime.status().await?.running;
+            if !running || (switch_running && matches!(&target, StartTarget::Chain { .. })) {
                 let config = state.proxy_config(runtime.mode(), &target).await?;
-                runtime.start(&kernel_path, config).await?;
+                if running {
+                    runtime.select_node(config).await?;
+                } else {
+                    runtime.start(&kernel_path, config).await?;
+                }
                 session.target = Some(target);
             }
         }

@@ -1908,6 +1908,25 @@ input::placeholder, textarea::placeholder { color: var(--quiet); opacity: .8; }
   flex-shrink: 0;
 }
 
+.mobile-update-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.mobile-update-actions > button {
+  flex-shrink: 1;
+  min-width: 0;
+  height: auto;
+  min-height: 34px;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .mobile-update-progress {
   display: flex;
   flex-direction: column;

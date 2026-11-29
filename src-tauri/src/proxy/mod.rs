@@ -47,6 +47,8 @@ pub enum Action {
     Start {
         kernel_path: PathBuf,
         target: StartTarget,
+        #[serde(default)]
+        switch_running: bool,
     },
     SelectGroup {
         id: String,
@@ -608,7 +610,11 @@ impl Runtime {
         config.yaml["mode"] = serde_yaml::to_value(self.mode).map_err(|_| "出站模式无效")?;
         config.yaml["mixed-port"] = active.port.into();
         config.yaml["log-level"] = if cfg!(windows) { "error" } else { "silent" }.into();
-        let outbound_changed = config.global != active.global;
+        let rules_changed = config.yaml["rules"] != active.yaml["rules"]
+            || config.yaml["rule-providers"] != active.yaml["rule-providers"];
+        let chain_changed = matches!(&config.target, StartTarget::Chain { .. })
+            && config.yaml["proxies"] != active.yaml["proxies"];
+        let outbound_changed = config.global != active.global || chain_changed;
 
         let reuse = active.outbound.hops.len() == 1 && config.outbound.hops.len() == 1
             && active.source_ids == config.source_ids && config::prepare_node_switch(&active.yaml, &mut config.yaml);
@@ -643,7 +649,7 @@ impl Runtime {
         active.source_ids = config.source_ids;
         active.rule_source_id = config.rule_source_id;
         active.yaml = config.yaml;
-        if outbound_changed {
+        if outbound_changed || rules_changed {
             if let Ok(snapshot) = active.kernel.connections().await {
                 let proxied_ids: Vec<String> = snapshot
                     .connections
@@ -651,11 +657,10 @@ impl Runtime {
                     .into_iter()
                     .filter(|entry| {
                         !entry.metadata.internal()
-                            && !entry.chains.as_deref().is_some_and(|chains| {
-                                chains
-                                    .first()
-                                    .is_some_and(|leaf| leaf.eq_ignore_ascii_case("DIRECT"))
-                            })
+                            && (rules_changed
+                                || !entry.chains.as_deref().is_some_and(|chains| {
+                                    chains.first().is_some_and(|leaf| leaf.eq_ignore_ascii_case("DIRECT"))
+                                }))
                     })
                     .map(|entry| entry.id)
                     .collect();

@@ -108,7 +108,8 @@ export function NodeSourceTree({
   const subscriptionSources = library.sources.filter(source => !isCustomSource(source))
   const customSource = library.sources.find(isCustomSource)
   const customNodeCount =
-    customSource?.nodes ?? library.nodes.filter(node => node.sourceId === 'custom').length
+    (customSource?.nodes ?? library.nodes.filter(node => node.sourceId === 'custom').length)
+    + library.nodes.filter(node => node.manuallyAdded).length
   const { validNodeIds, nodesBySource } = useMemo(() => {
     const nodesBySource = new Map<string, string[]>()
     const validNodeIds = new Set<string>()

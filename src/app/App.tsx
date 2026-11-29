@@ -372,7 +372,7 @@ const AppSidebar = memo(function AppSidebar({
 type InspectorState =
   | { kind: 'none' }
   | { kind: 'node'; id: string }
-  | { kind: 'custom'; id?: string; groupId?: string }
+  | { kind: 'custom'; id?: string; groupId?: string; sourceId?: string }
   | { kind: 'chain' }
 
 const DEMO_CHAIN: ChainRecord = {
@@ -496,7 +496,7 @@ export function App() {
   const [installingTun, setInstallingTun] = useState(false)
   const [policyConnection, setPolicyConnection] = useState<ProxyConnection | null>(null)
   const [kernelDraft, setKernelDraft] = useState(store.kernelOverride)
-  const [requestedNodeScope, setRequestedNodeScope] = useState<{ scope: NodeScope; token: number }>()
+  const [requestedNodeScope, setRequestedNodeScope] = useState<{ scope: NodeScope; token: number; clearSearch?: boolean }>()
 
   const selectedNode =
     inspector.kind === 'node'
@@ -689,9 +689,9 @@ export function App() {
     }
   }
 
-  function openAddCustom(groupId?: string) {
+  function openAddCustom(groupId?: string, sourceId?: string) {
     activatePage('nodes')
-    setInspector({ kind: 'custom', groupId })
+    setInspector({ kind: 'custom', groupId, sourceId })
   }
 
   function openChain() {
@@ -855,10 +855,14 @@ export function App() {
     }
   }
 
-  async function handleCustomSaved(id: string, groupId?: string) {
+  async function handleCustomSaved(id: string, groupId?: string, created = false, sourceId?: string) {
     if (groupId) await store.addNodesToCustomGroup(groupId, [id])
-    setInspector({ kind: 'none' })
     await reload()
+    if (created) {
+      const scope: NodeScope = groupId ? { kind: 'customGroup', groupId } : { kind: 'source', sourceId: sourceId ?? 'custom' }
+      setRequestedNodeScope(prev => ({ scope, token: (prev?.token ?? 0) + 1, clearSearch: true }))
+    }
+    setInspector({ kind: 'none' })
   }
 
   async function handleCustomDeleted(deletedId: string) {
@@ -995,8 +999,8 @@ export function App() {
     void connectOnLaunch().catch(onError)
   }, [onError])
 
-  function startProxy(explicitTarget?: ProxyTarget) {
-    if (!store.kernelPath) {
+  function startProxy(explicitTarget?: ProxyTarget, switchRunning = false) {
+    if (!store.kernelPath && !(switchRunning && proxy.status.running)) {
       onError(tr('请先在设置里选择本机的 Mihomo 内核'))
       openSettings('kernel')
       return
@@ -1014,14 +1018,15 @@ export function App() {
     const target = explicitTarget ?? selectedProxyTarget()
     return controlProxy({
       action: 'start',
-      kernelPath: store.kernelPath,
+      kernelPath: store.kernelPath || '',
       target,
+      switchRunning,
     })
   }
 
   async function startCurrentChain() {
     const version = preferenceVersion.current
-    const next = await startProxy(chainTarget())
+    const next = await startProxy(chainTarget(), true)
     if (next?.running && preferenceVersion.current === version) clearPreferredNode()
   }
 
@@ -1159,7 +1164,7 @@ export function App() {
                   onChooseGroup={id => void chooseGroup(id)}
                   onChooseNode={(id, groupId) => void choosePreferredNode(id, groupId)}
                   onEdit={openNode}
-                  onAdd={() => openAddCustom()}
+                  onAdd={sourceId => openAddCustom(undefined, sourceId)}
                   onAddToGroup={openAddCustom}
                   onChain={toggleChain}
                   customOpen={inspector.kind === 'custom'}
@@ -1198,12 +1203,13 @@ export function App() {
                     />
                   ) : inspector.kind === 'custom' ? (
                     <CustomNodeInspector
-                      key={inspector.id ?? inspector.groupId ?? 'new-custom'}
+                      key={inspector.id ?? inspector.groupId ?? inspector.sourceId ?? 'new-custom'}
                       nodeId={inspector.id}
+                      sourceId={inspector.sourceId}
                       groupName={store.customGroups.find(group => group.id === inspector.groupId)?.name}
                       kernelPath={store.kernelPath}
                       onClose={() => setInspector({ kind: 'none' })}
-                      onSaved={id => handleCustomSaved(id, inspector.groupId)}
+                      onSaved={id => handleCustomSaved(id, inspector.groupId, !inspector.id, inspector.sourceId)}
                       onDeleted={id => handleCustomDeleted(id)}
                       onSettings={() => openSettings('kernel')}
                       onError={onError}

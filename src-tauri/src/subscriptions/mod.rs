@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashSet, error::Error, time::Duration};
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+const CUSTOM_NODE_MARKER: &str = "x-air-custom-node";
 
 #[derive(Clone)]
 pub struct Node {
@@ -16,6 +17,7 @@ pub struct Node {
     pub server: String,
     pub port: u16,
     pub config: Mapping,
+    pub manually_added: bool,
     pub probe_target: Option<ProbeTarget>,
 }
 
@@ -26,7 +28,7 @@ impl Node {
 
     pub fn is_subscription_notice(&self) -> bool {
         let name = self.name.trim_start_matches(|ch: char| !ch.is_alphanumeric());
-        self.source_id != "custom"
+        self.source_id != "custom" && !self.manually_added
             && ["剩余流量", "套餐到期"].into_iter().any(|label| {
                 name.strip_prefix(label).is_some_and(|suffix| {
                     suffix
@@ -143,6 +145,7 @@ pub fn parse(id: String, name: String, yaml: &str) -> AirResult<Source> {
             return Err(format!("第 {} 个节点名称在同一订阅中重复", index + 1));
         }
         let mut mapping = mapping.clone();
+        let manually_added = mapping.remove(CUSTOM_NODE_MARKER).and_then(|value| value.as_bool()) == Some(true);
         if prefer_ipv4 {
             mapping.entry("ip-version".into()).or_insert_with(|| "ipv4".into());
         }
@@ -155,6 +158,7 @@ pub fn parse(id: String, name: String, yaml: &str) -> AirResult<Source> {
             server: field("server").ok_or_else(invalid)?.into(),
             port,
             config: mapping,
+            manually_added,
             probe_target: target.clone(),
         });
     }
@@ -196,6 +200,38 @@ pub fn parse(id: String, name: String, yaml: &str) -> AirResult<Source> {
             .filter_map(|rule| rule.as_str().map(str::to_owned))
             .collect(),
     })
+}
+
+pub fn add_custom_node(yaml: &str, mut node: Mapping) -> AirResult<String> {
+    let mut profile: Value = serde_yaml::from_str(yaml).map_err(|_| "无法解析 YAML")?;
+    let name = node["name"].as_str().ok_or("请输入有效的节点名称")?;
+    let entries = profile.as_sequence().or_else(|| profile["proxies"].as_sequence())
+        .ok_or("订阅中找不到 proxies 节点列表")?;
+    if entries.iter().chain(profile["proxy-groups"].as_sequence().into_iter().flatten())
+        .any(|entry| entry["name"].as_str() == Some(name))
+    {
+        return Err("此名称已被同一订阅中的节点或分组使用".into());
+    }
+    node.insert(CUSTOM_NODE_MARKER.into(), Value::Bool(true));
+    let entries = if profile.is_sequence() { &mut profile } else { &mut profile["proxies"] };
+    entries.as_sequence_mut().ok_or("订阅中找不到 proxies 节点列表")?.push(Value::Mapping(node));
+    serde_yaml::to_string(&profile).map_err(|_| "无法生成订阅 YAML".into())
+}
+
+#[cfg(test)]
+#[test]
+fn locally_added_node_keeps_subscription_rules_and_group_members() {
+    let original = "proxies: [{name: Original, type: http, server: localhost, port: 80}]\nproxy-groups: [{name: Group, type: select, proxies: [Original]}]\nrules: ['MATCH,Group']";
+    let node: Mapping = serde_yaml::from_str("{name: Added, type: http, server: localhost, port: 8080}").unwrap();
+    let yaml = add_custom_node(original, node.clone()).unwrap();
+    let profile = parse("subscription".into(), "Subscription".into(), &yaml).unwrap();
+    assert_eq!(profile.rules, ["MATCH,Group"]);
+    assert_eq!(profile.groups[0].members, ["Original"]);
+    assert_eq!(profile.nodes.len(), 2);
+    assert_eq!(profile.nodes[1].id, digest("subscription\0Added"));
+    assert!(profile.nodes[1].manually_added);
+    assert!(!profile.nodes[1].config.contains_key(CUSTOM_NODE_MARKER));
+    assert!(add_custom_node(&yaml, node).is_err());
 }
 
 pub fn change_item(

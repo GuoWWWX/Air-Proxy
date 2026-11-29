@@ -340,6 +340,7 @@ async fn execute_headless_action(app: &AppHandle, action: TrayAction) {
             ProxyAction::Start {
                 kernel_path,
                 target,
+                switch_running: false,
             }
         }
         TrayAction::Stop => ProxyAction::Stop,
