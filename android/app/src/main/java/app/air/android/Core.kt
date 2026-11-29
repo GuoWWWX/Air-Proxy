@@ -94,6 +94,17 @@ internal object Core {
         }
         // Network preferences apply on restart. The new outbound's subscription records apply now.
         plan.put("localHosts", previous.plan.optJSONObject("localHosts") ?: activeConfig.optJSONObject("hosts") ?: JSONObject())
+        val inheritNodeDns = previous.plan.optBoolean("inheritNodeDns")
+        plan.put("inheritNodeDns", inheritNodeDns)
+        config.optJSONObject("dns")?.copyFields()?.let { dns ->
+            val policy = plan.optJSONObject("nodeDns")
+            if (inheritNodeDns && policy != null && policy.length() > 0) {
+                dns.put("proxy-server-nameserver-policy", policy)
+            } else {
+                dns.remove("proxy-server-nameserver-policy")
+            }
+            config.put("dns", dns)
+        }
         for (key in listOf("ipv6", "tunnel")) {
             if (previous.plan.has(key)) plan.put(key, previous.plan.get(key)) else plan.remove(key)
         }
@@ -116,7 +127,9 @@ internal object Core {
             previous.config.opt(key)?.toString() != next.config.opt(key)?.toString()
         }
         val outboundChanged = previous.selected.optString("GLOBAL") != next.selected.optString("GLOBAL") ||
-            selectedProxyPath(previous) != selectedProxyPath(next)
+            selectedProxyPath(previous) != selectedProxyPath(next) ||
+            previous.config.optJSONObject("dns")?.opt("proxy-server-nameserver-policy")?.toString() !=
+            next.config.optJSONObject("dns")?.opt("proxy-server-nameserver-policy")?.toString()
         if (rulesChanged || outboundChanged) {
             closeRoutedConnections(includeDirect = rulesChanged)
         }

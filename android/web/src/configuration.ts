@@ -158,6 +158,20 @@ export function localHostRecords(settings: MobileNetwork) {
   }))
 }
 
+export function subscriptionNodeDnsPolicy(dns: unknown, nodeServers: string[]) {
+  const raw = dns && typeof dns === 'object'
+    ? (dns as Record<string, unknown>)['proxy-server-nameserver']
+    : undefined
+  if (!Array.isArray(raw)) return {}
+  // Resolver group names from the original profile are not available under Air's aliases.
+  const servers = [...new Set(raw.filter((value): value is string => typeof value === 'string')
+    .map(value => value.trim()).filter(value => !value.includes('#') && !value.includes('@') && resolver(value)))]
+  if (!servers.length) return {}
+  return Object.fromEntries(nodeServers.map(server => server.toLowerCase().replace(/\.$/, ''))
+    .filter(server => validDomain(server) && !isIp(server) && server.includes('.'))
+    .map(server => [server, servers]))
+}
+
 const defaultDirectNameserver = [
   'https://223.5.5.5/dns-query',
   'https://120.53.53.53/dns-query',

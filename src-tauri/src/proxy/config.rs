@@ -552,11 +552,20 @@ pub fn compile(
         );
     }
 
-    // The generated rule applies only to the proxy fallback. Never remove a user-supplied copy.
-    let quic_fallback_index = rules.last().and_then(|rule| rule.strip_prefix("MATCH,"))
-        .filter(|policy| !matches!(*policy, "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS"))
+    let proxy_fallback = rules.last().and_then(|rule| rule.split_once(','))
+        .filter(|(kind, _)| kind.trim().eq_ignore_ascii_case("MATCH"))
+        .map(|(_, policy)| policy.trim())
+        .filter(|policy| !matches!(*policy, "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS"));
+    // Apply the QUIC preference before the generated fallback without changing imported rules.
+    let quic_fallback_index = proxy_fallback
         .filter(|_| !rules.iter().any(|rule| rule == crate::network::QUIC_BLOCK_RULE))
         .map(|_| rules.len() - 1);
+    if let Some(policy) = proxy_fallback {
+        // Mihomo skips TCP-only targets for UDP and otherwise falls through to DIRECT.
+        let udp_fallback = format!("NETWORK,UDP,{policy}");
+        let index = rules.len() - 1;
+        rules.splice(index..index, [udp_fallback, "NETWORK,UDP,REJECT".into()]);
+    }
     let mut yaml: Value = serde_yaml::to_value(serde_json::json!({
         "mode": "rule",
         "find-process-mode": "always",
@@ -688,6 +697,8 @@ mod tests {
             "GEOSITE,private,DIRECT",
             "GEOSITE,cn,DIRECT",
             "GEOIP,CN,DIRECT,no-resolve",
+            "NETWORK,UDP,GLOBAL",
+            "NETWORK,UDP,REJECT",
             "MATCH,GLOBAL",
         ];
         assert_eq!(compile_rules(&source), expected);
@@ -1051,6 +1062,8 @@ mod tests {
                 "GEOIP,private,DIRECT,no-resolve".into(),
                 "GEOSITE,private,DIRECT".into(),
                 "DOMAIN-SUFFIX,cn.example,DIRECT".into(),
+                "NETWORK,UDP,GLOBAL".into(),
+                "NETWORK,UDP,REJECT".into(),
                 "MATCH,GLOBAL".into(),
             ]
         );
@@ -1140,6 +1153,8 @@ mod tests {
                 "DOMAIN,ad.example,REJECT",
                 "DOMAIN-SUFFIX,blocked.example,GLOBAL",
                 "GEOIP,CN,DIRECT,no-resolve",
+                "NETWORK,UDP,GLOBAL",
+                "NETWORK,UDP,REJECT",
                 "MATCH,GLOBAL",
             ]
         );
@@ -1153,8 +1168,10 @@ mod tests {
         quic_net.block_quic = true;
         hk_cfg.apply_network(&quic_net, false, None).unwrap();
         let with_quic = serde_yaml::from_value::<Vec<String>>(hk_cfg.yaml["rules"].clone()).unwrap();
-        assert_eq!(with_quic[with_quic.len() - 2], crate::network::QUIC_BLOCK_RULE);
-        assert_eq!(&with_quic[..rules.len() - 1], &rules[..rules.len() - 1]);
+        let index = rules.len() - 3;
+        assert_eq!(with_quic[index], crate::network::QUIC_BLOCK_RULE);
+        assert_eq!(&with_quic[..index], &rules[..index]);
+        assert_eq!(&with_quic[index + 1..], &rules[index..]);
         quic_net.block_quic = false;
         hk_cfg.apply_network(&quic_net, false, None).unwrap();
         assert_eq!(serde_yaml::from_value::<Vec<String>>(hk_cfg.yaml["rules"].clone()).unwrap(), rules);
@@ -1190,6 +1207,8 @@ mod tests {
                 "GEOSITE,private,DIRECT",
                 "GEOSITE,cn,DIRECT",
                 "GEOIP,CN,DIRECT,no-resolve",
+                "NETWORK,UDP,air-residential-exit",
+                "NETWORK,UDP,REJECT",
                 "MATCH,air-residential-exit",
             ]
         );
@@ -1220,6 +1239,8 @@ mod tests {
                 "GEOSITE,private,DIRECT",
                 "GEOSITE,cn,DIRECT",
                 "GEOIP,CN,DIRECT,no-resolve",
+                "NETWORK,UDP,GLOBAL",
+                "NETWORK,UDP,REJECT",
                 "MATCH,GLOBAL",
             ]
         );

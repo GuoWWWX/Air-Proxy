@@ -2,7 +2,7 @@ import { dropBinding, objectKey, resolveRules } from '@/shared/proxy/rule-librar
 import { tr } from '@/shared/i18n/messages'
 import { parseDocument, stringify } from 'yaml'
 import type { ProxyMode } from '@/shared/proxy/state'
-import { compileRule, defaultMobileNetwork, defaultRouting, dnsConfiguration, ipPrefix, localHostRecords, routingFallback, type MobileNetwork, type MobileRouting, type RouteTarget } from './configuration'
+import { compileRule, defaultMobileNetwork, defaultRouting, dnsConfiguration, ipPrefix, localHostRecords, routingFallback, subscriptionNodeDnsPolicy, type MobileNetwork, type MobileRouting, type RouteTarget } from './configuration'
 
 import { repairSubscriptionNames, subscriptionLabel } from '@/shared/proxy/subscription-name'
 import { appendSubscriptionNode, subscriptionNodeMarker } from '@/shared/proxy/subscription-node'
@@ -638,6 +638,8 @@ export function compile(library: Library, model = readLibrary(library), previewS
     ...inherited,
     ...domesticFallback,
     ...(network.blockQuic && proxyFallback && !inherited.includes(quicRule) ? [quicRule] : []),
+    // Mihomo skips TCP-only targets for UDP and otherwise falls through to DIRECT.
+    ...(proxyFallback ? [`NETWORK,UDP,${fallback}`, 'NETWORK,UDP,REJECT'] : []),
     'MATCH,' + fallback,
   ]
   const localHosts = localHostRecords(network)
@@ -681,6 +683,13 @@ export function compile(library: Library, model = readLibrary(library), previewS
     if ('id' in target) usedSources.push(...outboundSources.get(target.id) ?? [])
   }
   const activeScope = scope(usedSources)
+  const nodeSource = ruleSourceId(library, model, choice)
+  const nodeDns = subscriptionNodeDnsPolicy(model.profiles.get(nodeSource)?.profile.dns,
+    model.nodes.filter(node => node.sourceId === nodeSource).map(node => node.config.server))
+  const defaultNodeDns = defaultMobileNetwork.proxyServerNameserver
+  const inheritNodeDns = network.proxyServerNameserver.length === defaultNodeDns.length
+    && network.proxyServerNameserver.every((value, index) => value === defaultNodeDns[index])
+  const { dns, hosts } = dnsConfiguration(network, { ...tables[activeScope].hosts, ...localHosts })
   const config = {
     mode: library.mode,
     ipv6: network.ipv6,
@@ -710,7 +719,8 @@ export function compile(library: Library, model = readLibrary(library), previewS
     'proxy-groups': proxyGroups,
     rules,
     ...(providers.size > 0 && { 'rule-providers': Object.fromEntries(providers) }),
-    ...dnsConfiguration(network, { ...tables[activeScope].hosts, ...localHosts }),
+    dns: { ...dns, ...(inheritNodeDns && Object.keys(nodeDns).length > 0 && { 'proxy-server-nameserver-policy': nodeDns }) },
+    ...(hosts && { hosts }),
   }
   const tunnel = {
     stack: network.tunStack, mtu: network.tunMtu ?? 9000, dnsHijack: network.dnsHijack,
@@ -718,6 +728,7 @@ export function compile(library: Library, model = readLibrary(library), previewS
     exclusions: network.routeExcludeAddress.map(ipPrefix).filter((value): value is string => Boolean(value)),
   }
   return { plan: { config, ipv6: network.ipv6, tunnel, select: { GLOBAL: active }, localHosts, probeTargets,
+    inheritNodeDns, nodeDns,
     outboundLabel: library.mode === 'direct' ? '' : (selectionName(choice, model, library) ?? ''),
     ...(hostSources.size > 0 && { hostScopes: { tables, byProxy, active: activeScope } }),
   }, byId, labels, choice, ruleSourceId: effectiveSubscriptionId, ruleReference: reference }

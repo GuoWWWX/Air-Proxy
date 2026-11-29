@@ -65,6 +65,27 @@ test('manually adding a node extends the local subscription and pins its rules a
   assert.equal(restoreLibrary(legacyEdited).sources[0].autoUpdate, false)
 })
 
+test('factory node DNS follows the selected subscription without changing application DNS', () => {
+  const a = parse(library.sources[0].yaml)
+  a.proxies[0].server = 'node-a.example'
+  a.dns = { 'proxy-server-nameserver': ['tls://dns-a.example', 'https://dns-a.example/dns-query#Missing Group'] }
+  const b = parse(library.sources[1].yaml)
+  b.proxies[0].server = 'node-b.example'
+  b.dns = { 'proxy-server-nameserver': ['9.9.9.9'] }
+  const sources = [a, b].map((profile, index) => ({
+    ...library.sources[index], yaml: stringify(profile), original: stringify(profile),
+  }))
+  const selected = { ...library, sources, choice: { type: 'node', id: 'first/Node' } }
+  const compileDns = input => compile(input).plan.config.dns
+  assert.deepEqual(compileDns(selected)['proxy-server-nameserver-policy'], { 'node-a.example': ['tls://dns-a.example'] })
+  assert.deepEqual(compileDns(selected).nameserver, library.network.nameserver)
+  assert.deepEqual(compileDns({ ...selected, choice: { type: 'node', id: 'second/Node' } })['proxy-server-nameserver-policy'],
+    { 'node-b.example': ['9.9.9.9'] })
+  const manual = { ...selected, network: { ...selected.network, proxyServerNameserver: ['1.1.1.1'] } }
+  assert.equal(compileDns(manual)['proxy-server-nameserver-policy'], undefined)
+  assert.deepEqual(compileDns(manual)['proxy-server-nameserver'], ['1.1.1.1'])
+})
+
 test('only untouched v3 and v4 network settings adopt the new defaults', () => {
   const oldProxyDns = ['https://223.5.5.5/dns-query', 'https://1.1.1.1/dns-query']
   const factoryV3 = {
@@ -101,12 +122,23 @@ test('UDP 443 fallback respects subscription rules and direct exits', () => {
   const quic = 'AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOSITE,cn))),(NOT,((GEOIP,CN,no-resolve)))),REJECT'
   const rules = compile(library).plan.config.rules
   assert.ok(rules.indexOf(secondRule) >= 0)
-  assert.deepEqual(rules.slice(-2), [quic, 'MATCH,GLOBAL'])
+  assert.deepEqual(rules.slice(-4), [quic, 'NETWORK,UDP,GLOBAL', 'NETWORK,UDP,REJECT', 'MATCH,GLOBAL'])
   const direct = compile({ ...library, choice: { type: 'node', id: 'first/Node' } }).plan.config.rules
   assert.equal(direct.at(-1), 'MATCH,DIRECT')
   assert.ok(!direct.includes(quic))
   const disabled = compile({ ...library, network: { ...library.network, blockQuic: false } }).plan.config.rules
   assert.deepEqual(disabled, rules.filter(rule => rule !== quic))
+})
+
+test('unsupported UDP is rejected before implicit direct fallback', () => {
+  const network = { ...library.network, blockQuic: false }
+  const rules = compile({ ...library, network }).plan.config.rules
+  assert.ok(rules.indexOf(secondRule) < rules.indexOf('NETWORK,UDP,GLOBAL'))
+  assert.deepEqual(rules.slice(-3), ['NETWORK,UDP,GLOBAL', 'NETWORK,UDP,REJECT', 'MATCH,GLOBAL'])
+  const direct = compile({ ...library, network, choice: { type: 'node', id: 'first/Node' } }).plan.config.rules
+  assert.ok(direct.includes(firstRule))
+  assert.ok(!direct.includes('NETWORK,UDP,REJECT'))
+  assert.equal(direct.at(-1), 'MATCH,DIRECT')
 })
 
 test('old saved bindings and an unchecked switch cannot override the selected node', () => {
