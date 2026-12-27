@@ -35,6 +35,31 @@ const CUSTOM_SOURCE_NAME: &str = "自定义";
 mod subscription_deletion_tests {
     use super::*;
 
+    #[test]
+    fn automatic_tests_respect_visibility_opt_out_and_all_manual_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::open(dir.path().to_owned()).unwrap();
+        let active = || app.background.borrow().automatic_path().is_some();
+        app.background.send_modify(|s| s.kernel_path = Some("kernel".into()));
+        assert!(!active());
+        app.background.send_modify(|s| s.hidden_enabled = true);
+        assert!(!active());
+        app.set_window_hidden(true);
+        assert!(active());
+        app.background.send_modify(|s| { s.visible_enabled = true; s.hidden_enabled = false; });
+        assert!(!active());
+        app.set_window_hidden(false);
+        assert!(active());
+        let first = app.manual_probe();
+        let second = app.manual_probe();
+        drop(first);
+        assert!(!active());
+        drop(second);
+        assert!(active());
+        app.background.send_modify(|s| s.visible_enabled = false);
+        assert!(!active());
+    }
+
     #[tokio::test]
     async fn importing_files_with_the_same_filename_keeps_both_documents() {
         let directory = tempfile::tempdir().unwrap();
@@ -167,12 +192,25 @@ mod subscription_deletion_tests {
             assert_eq!(app.progress.lock().unwrap().active_ids, first_window);
             unblock.add_permits(1024);
         };
-        let (run, ()) = tokio::join!(app.run_batch(binary, requested, high_speed), check);
+        let (run, ()) = tokio::join!(app.run_batch(binary.clone(), requested, high_speed), check);
         run.unwrap();
-        let progress = app.progress.lock().unwrap();
-        assert_eq!((progress.total, progress.completed, progress.available), (106, 106, 106));
-        assert!(!progress.running && progress.active_ids.is_empty());
-        println!("logical processors={processors}, concurrent connections={limit}, entrances={entrances}, completed={}", progress.completed);
+        {
+            let progress = app.progress.lock().unwrap();
+            assert_eq!((progress.total, progress.completed, progress.available), (106, 106, 106));
+            assert!(!progress.running && progress.active_ids.is_empty());
+        }
+        // Automatic tests must reuse the manual samples, then publish only a new node.
+        app.refresh_background(binary.clone(), |_| panic!("retested fresh node")).await.unwrap();
+        let yaml = format!("proxies: [{{ name: late, type: http, server: 127.0.0.1, port: {port} }}]");
+        app.store.save_source("late", "late", &Download { profile_title: None, yaml, interval_hours: None, usage: None }, "file", None).unwrap();
+        app.reload().await.unwrap();
+        let late = app.library.read().await.nodes().find(|n| n.name == "late").unwrap().id.clone();
+        let (saved, mut updates) = mpsc::unbounded_channel();
+        app.refresh_background(binary.clone(), |id| saved.send(id).unwrap()).await.unwrap();
+        assert_eq!(updates.try_recv().unwrap(), late);
+        assert!(updates.try_recv().is_err());
+        app.refresh_background(binary, |_| panic!("retested automatic sample")).await.unwrap();
+        println!("logical processors={processors}, concurrent connections={limit}, entrances={entrances}, completed={}", ids.len());
         entrance.abort();
     }
 
@@ -352,6 +390,7 @@ pub struct App {
     pub proxy: Mutex<ProxyRuntime>,
     batch: Mutex<()>,
     batch_cancel: watch::Sender<u64>,
+    stability_cancel: watch::Sender<()>,
     progress: StdMutex<Progress>,
     background: watch::Sender<BackgroundMonitoring>,
 }
@@ -360,6 +399,24 @@ pub struct App {
 struct BackgroundMonitoring {
     kernel_path: Option<PathBuf>,
     window_hidden: bool,
+    hidden_enabled: bool,
+    visible_enabled: bool,
+    manual_probes: usize,
+}
+
+impl BackgroundMonitoring {
+    fn automatic_path(&self) -> Option<PathBuf> {
+        let enabled = if self.window_hidden { self.hidden_enabled } else { self.visible_enabled };
+        self.kernel_path.clone().filter(|_| enabled && self.manual_probes == 0)
+    }
+}
+
+struct ManualProbe<'a>(&'a watch::Sender<BackgroundMonitoring>);
+
+impl Drop for ManualProbe<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|setting| setting.manual_probes -= 1);
+    }
 }
 
 struct ProbeBatch {
@@ -430,6 +487,7 @@ impl App {
             kernel: Mutex::new(None),
             batch: Mutex::new(()),
             batch_cancel,
+            stability_cancel: watch::channel(()).0,
             progress: StdMutex::new(Progress::default()),
             background,
         })
@@ -490,6 +548,7 @@ impl App {
 
     async fn reload(&self) -> AirResult<()> {
         *self.library.write().await = Library::load(&self.store)?;
+        self.background.send_modify(|_| {});
         Ok(())
     }
 
@@ -650,6 +709,7 @@ impl App {
 
     pub async fn shutdown(&self) -> AirResult<()> {
         self.cancel_batch();
+        self.stability_cancel.send_replace(());
         self.background.send_modify(|setting| setting.kernel_path = None);
         if let Some(cached) = self.kernel.lock().await.take() {
             if let Ok(mut kernel) = Arc::try_unwrap(cached.kernel) {
@@ -659,7 +719,13 @@ impl App {
         self.proxy.lock().await.stop().await
     }
 
+    fn manual_probe(&self) -> ManualProbe<'_> {
+        self.background.send_modify(|setting| setting.manual_probes += 1);
+        ManualProbe(&self.background)
+    }
+
     async fn run_batch(&self, path: PathBuf, requested: Vec<String>, high_speed: bool) -> AirResult<()> {
+        let _manual = self.manual_probe();
         let mut cancel = self.batch_cancel.subscribe();
         cancel.borrow_and_update();
         let _batch = tokio::select! {
@@ -737,7 +803,7 @@ impl App {
         });
     }
 
-    async fn refresh_background(&self, path: PathBuf) -> AirResult<Duration> {
+    async fn refresh_background(&self, path: PathBuf, report: impl Fn(String)) -> AirResult<Duration> {
         let _batch = self.batch.lock().await;
         let network = RoutingFile::new(&self.directory).network()?.settings;
         network.validate()?;
@@ -748,7 +814,7 @@ impl App {
         };
         let started = Instant::now();
         if !due.is_empty() {
-            // The automatic batch owns its kernel so foregrounding can cancel it.
+            // Cancellation only stops the disposable diagnostic core.
             let batches = self.probe_batches(&due).await?;
             self.store.prune_samples()?;
             let mut saved = Ok(());
@@ -770,6 +836,8 @@ impl App {
                         |(id, revision, probe)| {
                             if let Err(error) = self.store.save_probe(&id, &revision, &probe) {
                                 saved = Err(error);
+                            } else if !self.window_hidden() {
+                                report(id);
                             }
                         },
                     )
@@ -792,12 +860,12 @@ impl App {
         }
     }
 
-    pub async fn background_loop(self: Arc<Self>) {
+    pub async fn background_loop(self: Arc<Self>, app: AppHandle) {
         let mut setting = self.background.subscribe();
         loop {
             let path = {
                 let current = setting.borrow_and_update();
-                current.kernel_path.clone().filter(|_| current.window_hidden)
+                current.automatic_path()
             };
             if let Some(path) = path {
                 let next = tokio::select! {
@@ -806,10 +874,20 @@ impl App {
                         if changed.is_err() { break; }
                         continue;
                     }
-                    result = self.refresh_background(path) => result.unwrap_or(BACKGROUND_INTERVAL),
+                    result = async {
+                        // Debounce startup, rapid window changes and repeated manual tests.
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        self.refresh_background(path, |id| {
+                            let _ = app.emit("air://probe-saved", id);
+                        }).await
+                    } => {
+                        let _ = app.emit("air://monitor-error", result.as_ref().err());
+                        result.unwrap_or(BACKGROUND_INTERVAL)
+                    },
                 };
                 tokio::select! {
-                    _ = tokio::time::sleep(next) => {},
+                    // Windows timers can pause during sleep. Recheck wall-clock sample ages.
+                    _ = tokio::time::sleep(next.min(Duration::from_secs(60))) => {},
                     changed = setting.changed() => if changed.is_err() { break; },
                 }
             } else if setting.changed().await.is_err() {
@@ -856,6 +934,8 @@ pub struct NodeMetrics {
     probe_revision: String,
     status: Option<String>,
     latest_ms: Option<u64>,
+    measured_at: Option<u64>,
+    jitter_ms: Option<u64>,
     average_ms: Option<u64>,
     availability: Option<f64>,
     continuous_ms: Option<u64>,
@@ -868,6 +948,8 @@ impl NodeMetrics {
             probe_revision,
             status: stats.status,
             latest_ms: stats.latest_ms,
+            measured_at: stats.measured_at,
+            jitter_ms: stats.jitter_ms,
             average_ms: stats.average_ms,
             availability: (stats.total > 0).then(|| stats.success as f64 / stats.total as f64),
             continuous_ms: stats.continuous_ms,
@@ -1688,8 +1770,43 @@ pub async fn delete_custom_group(state: State<'_, Arc<App>>, id: String) -> AirR
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExitVerification {
-    ip: String,
-    latency_ms: u64,
+    ip: Option<String>,
+    exit_lookup_ms: Option<u64>,
+    latency_ms: Option<u64>,
+    timed_out: bool,
+}
+
+impl ExitVerification {
+    fn from_probes(delay: Probe, exit: AirResult<(std::net::IpAddr, u64)>) -> Self {
+        let (ip, exit_lookup_ms) = match exit {
+            Ok((ip, ms)) => (Some(ip.to_string()), Some(ms)),
+            Err(_) => (None, None),
+        };
+        Self {
+            ip,
+            exit_lookup_ms,
+            latency_ms: delay.latency(),
+            timed_out: matches!(delay, Probe::Timeout),
+        }
+    }
+}
+
+#[cfg(test)]
+mod chain_measurement_tests {
+    use super::*;
+
+    #[test]
+    fn chain_delay_and_exit_lookup_are_independent() {
+        let exit = || Ok(("203.0.113.18".parse().unwrap(), 2810));
+        let both = ExitVerification::from_probes(Probe::Available(264), exit());
+        assert_eq!(both.latency_ms, Some(264));
+        assert_eq!(both.exit_lookup_ms, Some(2810));
+        let slow = ExitVerification::from_probes(Probe::Timeout, exit());
+        assert!(slow.timed_out && slow.latency_ms.is_none() && slow.ip.is_some());
+        let no_ip = ExitVerification::from_probes(Probe::Available(180), Err("offline".into()));
+        assert_eq!(no_ip.latency_ms, Some(180));
+        assert!(no_ip.ip.is_none() && no_ip.exit_lookup_ms.is_none());
+    }
 }
 
 #[tauri::command]
@@ -1707,14 +1824,9 @@ pub async fn verify_chain(
     let kernel = Kernel::start(&kernel_path, &state.directory, &state.runtime, config, &hosts, Some(EXIT_NAME))
         .await
         .map_err(|error| format!("启动探测内核失败 · {error}"))?;
-    let (ip, latency_ms) = kernel
-        .exit_ip()
-        .await
-        .map_err(|error| format!("出口探测失败 · {error}"))?;
-    Ok(ExitVerification {
-        ip: ip.to_string(),
-        latency_ms,
-    })
+    // Both requests use the same isolated chain. IP lookup time is not a delay sample.
+    let (delay, exit) = tokio::join!(kernel.delay(EXIT_NAME), kernel.exit_ip());
+    Ok(ExitVerification::from_probes(delay, exit))
 }
 
 #[tauri::command]
@@ -1839,6 +1951,7 @@ pub async fn save_network_settings(state: State<'_, Arc<App>>, settings: Network
     } else if active.is_none() && previous.settings.proxy_settings_changed(&settings) {
         runtime.discard_standby().await;
     }
+    state.background.send_modify(|_| {});
     Ok(document)
 }
 
@@ -1959,15 +2072,16 @@ pub async fn proxy_exit(state: State<'_, Arc<App>>, session_id: String) -> AirRe
 pub async fn proxy_connectivity(
     state: State<'_, Arc<App>>,
     session_id: String,
-) -> AirResult<proxy::exit::Connectivity> {
+    address: String,
+) -> AirResult<proxy::exit::WebsiteSample> {
     let port = state.proxy.lock().await.exit_port(&session_id)?;
-    proxy::exit::connectivity(port).await
+    proxy::exit::connectivity(port, &address).await
 }
 
 #[cfg(windows)]
 #[tauri::command]
-pub fn open_service_link(service: proxy::exit::ConnectivityService) -> AirResult<()> {
-    open_in_browser(service.homepage())
+pub fn open_service_link(address: String) -> AirResult<()> {
+    open_in_browser(proxy::exit::website_url(&address)?.as_str())
 }
 
 #[tauri::command]
@@ -2022,10 +2136,10 @@ pub async fn execute_proxy_control(
             runtime.select_node(config).await?;
             session.target = Some(target);
         }
-        ProxyAction::SelectNode { id, group_id } => {
+        ProxyAction::SelectNode { id, group_id, smooth } => {
             let target = StartTarget::Node { id, group_id };
             let config = state.proxy_config(runtime.mode(), &target).await?;
-            runtime.select_node(config).await?;
+            runtime.switch_node(config, smooth).await?;
             session.target = Some(target);
         }
         ProxyAction::Stop => runtime.pause().await?,
@@ -2050,12 +2164,44 @@ pub async fn execute_proxy_control(
 }
 
 #[tauri::command]
+pub async fn disconnect_connection(state: State<'_, Arc<App>>, session_id: String, id: String) -> AirResult<()> {
+    state.proxy.lock().await.disconnect(&session_id, &id).await
+}
+
+#[tauri::command]
 pub async fn proxy_control(
     state: State<'_, Arc<App>>,
     app: AppHandle,
     request: ProxyAction,
 ) -> AirResult<ProxyStatus> {
     execute_proxy_control(state.inner(), &app, request).await
+}
+
+#[tauri::command]
+pub fn cancel_stability(state: State<'_, Arc<App>>) {
+    state.stability_cancel.send_replace(());
+}
+
+#[tauri::command]
+pub async fn test_stability(
+    state: State<'_, Arc<App>>,
+    kernel_path: PathBuf,
+    id: String,
+) -> AirResult<Vec<air::mihomo::stability::Sample>> {
+    let mut cancel = state.stability_cancel.subscribe();
+    let _manual = state.manual_probe();
+    tokio::select! {
+        biased;
+        _ = cancel.changed() => Err("已停止测试".into()),
+        result = async {
+            let _batch = state.batch.lock().await;
+            let batch = state.probe_batches(std::slice::from_ref(&id)).await?.pop().ok_or("节点已不存在")?;
+            let (node, _) = batch.selected.first().ok_or("节点已不存在")?;
+            if node.is_subscription_notice() { return Err("订阅提示无法测速".into()); }
+            let network = RoutingFile::new(&state.directory).network()?.settings;
+            air::mihomo::stability::compare_node(&kernel_path, &state.runtime, &batch.nodes, node, &batch.hosts, &network).await
+        } => result,
+    }
 }
 
 #[tauri::command]
@@ -2079,6 +2225,7 @@ pub async fn probe_node(
     kernel_path: PathBuf,
     id: String,
 ) -> AirResult<Probe> {
+    let _manual = state.manual_probe();
     let batch = state.probe_batches(&[id]).await?.pop().ok_or("节点已不存在")?;
     let kernel = state.probe_kernel(&kernel_path, &batch, true).await?;
     let (node, revision) = batch.selected.into_iter().next().ok_or("节点已不存在")?;
@@ -2119,16 +2266,20 @@ pub fn set_background(
     state: State<'_, Arc<App>>,
     kernel_path: PathBuf,
     enabled: bool,
+    visible: Option<bool>,
 ) -> AirResult<()> {
-    if enabled && (!kernel_path.is_absolute() || !kernel_path.is_file()) {
+    let visible = visible.unwrap_or(false);
+    if (enabled || visible) && (!kernel_path.is_absolute() || !kernel_path.is_file()) {
         state.background.send_if_modified(|current| current.kernel_path.take().is_some());
         return Err("请选择本机 mihomo.exe 的绝对路径".into());
     }
-    let path = enabled.then_some(kernel_path);
+    let path = (enabled || visible).then_some(kernel_path);
     state.background.send_if_modified(|current| {
-        if current.kernel_path == path {
+        if current.kernel_path == path && current.hidden_enabled == enabled && current.visible_enabled == visible {
             return false;
         }
+        current.hidden_enabled = enabled;
+        current.visible_enabled = visible;
         current.kernel_path = path;
         true
     });

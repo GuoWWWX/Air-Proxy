@@ -1,6 +1,7 @@
 import { tr, useLanguage } from '@/shared/i18n/messages'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
-import { air, type ProxyAction, type ProxyConnectivity, type ProxyExit, type ProxyStatus, type ProxyTelemetry } from '@/platform/desktop/air'
+import { air, type ProxyAction, type ProxyExit, type ProxyStatus, type ProxyTelemetry } from '@/platform/desktop/air'
+import { useWebsiteMonitor } from '../home/useWebsiteMonitor'
 import { waitForProxyPowerAnimation } from '@/shared/ui/ProxyPowerButton'
 
 const initial: ProxyStatus = {
@@ -64,79 +65,36 @@ export interface ExitLookup {
   onRefresh?: () => void
 }
 
-export interface ConnectivityLookup {
-  connectivity?: ProxyConnectivity
-  checking: boolean
-  failed: boolean
-  onRefresh?: () => void
-}
-
-const SERVICE_PROBE_SETTLE_MS = 3_000
-
-function useSessionProbe<T>(
-  status: ProxyStatus,
-  enabled: boolean,
-  run: (sessionId: string) => Promise<T>,
-  extras: unknown[] = [],
-  settleMs = 0,
-) {
+function useProxyExit(status: ProxyStatus): ExitLookup {
   const [attempt, setAttempt] = useState(0)
-  const [result, setResult] = useState<{ key: string; value?: T }>()
-  const observed = useRef<{ route: string; readyAt: number } | null>(null)
-  const route = status.running && status.sessionId && enabled
-    ? JSON.stringify([status.target, status.outbound?.hops.map(hop => hop.id) ?? [], ...extras])
+  const [result, setResult] = useState<{ key: string; value?: ProxyExit }>()
+  const route = status.running && status.sessionId
+    ? JSON.stringify([status.target, status.outbound?.hops.map(hop => hop.id) ?? []])
     : null
   const key = route === null ? null : `${route}:${attempt}`
   // TUN can replace the kernel session while keeping the same active outbound.
-  const lookup = useEffectEvent(() => (status.sessionId ? run(status.sessionId) : undefined))
+  const lookup = useEffectEvent(() => (status.sessionId ? air.proxyExit(status.sessionId) : undefined))
 
   useEffect(() => {
-    if (route === null || key === null) {
-      observed.current = null
+    if (key === null) {
       setResult(undefined)
       return
     }
-    if (observed.current?.route !== route) {
-      observed.current = { route, readyAt: performance.now() + settleMs }
-      setResult(undefined)
-    }
     let active = true
-    const finish = (value?: T) => {
+    const finish = (value?: ProxyExit) => {
       if (active) setResult({ key, value })
     }
-    const probe = () => { void lookup()?.then(finish, () => finish()) }
-    const delay = observed.current.readyAt - performance.now()
-    const timer = delay > 0 ? window.setTimeout(probe, delay) : undefined
-    if (timer === undefined) probe()
-    return () => {
-      active = false
-      window.clearTimeout(timer)
-    }
-  }, [route, key, settleMs])
+    void lookup()?.then(finish, () => finish())
+    return () => { active = false }
+  }, [key])
 
   const current = result?.key === key ? result : undefined
   return {
-    value: current?.value,
+    exit: current?.value,
     checking: key !== null && !current,
     failed: Boolean(current && !current.value),
     onRefresh: key !== null ? () => setAttempt(previous => previous + 1) : undefined,
   }
-}
-
-function useProxyExit(status: ProxyStatus): ExitLookup {
-  const { value, checking, failed, onRefresh } = useSessionProbe(status, true, id => air.proxyExit(id))
-  return { exit: value, checking, failed, onRefresh }
-}
-
-function useProxyConnectivity(status: ProxyStatus): ConnectivityLookup {
-  const { value, checking, failed, onRefresh } = useSessionProbe(
-    status,
-    status.mode !== 'direct',
-    id => air.proxyConnectivity(id),
-    [status.mode, status.sessionId],
-    SERVICE_PROBE_SETTLE_MS,
-  )
-  return { connectivity: value, checking, failed, onRefresh }
 }
 
 export function useProxy(onError: (error: unknown) => void, options?: { liveTelemetry?: boolean }) {
@@ -146,7 +104,7 @@ export function useProxy(onError: (error: unknown) => void, options?: { liveTele
   liveTelemetryRef.current = liveTelemetry
   const [status, setStatus] = useState(initial)
   const exitLookup = useProxyExit(status)
-  const connectivityLookup = useProxyConnectivity(status)
+  const websites = useWebsiteMonitor(status)
   const [snapshot, setSnapshot] = useState<TelemetryHistory>()
   const lastFrame = useRef<TelemetryHistory | undefined>(undefined)
   const clearGeneration = useRef(0)
@@ -352,5 +310,5 @@ export function useProxy(onError: (error: unknown) => void, options?: { liveTele
     }
     pollTelemetryRef.current?.()
   }, [])
-  return { status, telemetry, exitLookup, connectivityLookup, pending, selectingNodeId, control, updateStatus, refreshNow, clearLogs }
+  return { status, telemetry, exitLookup, websites, pending, selectingNodeId, control, updateStatus, refreshNow, clearLogs }
 }

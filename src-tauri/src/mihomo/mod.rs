@@ -1,4 +1,5 @@
 pub(crate) mod geodata;
+pub mod stability;
 
 use crate::{
     network::NetworkSettings,
@@ -50,18 +51,32 @@ pub struct ProbeRoute {
     pub network_id: Uuid,
 }
 
+// The diagnostic process is separate from the running TUN core. Only the
+// physical entrance should dial locally. Later hops must keep their dialer.
+fn bind_chain_entrance(nodes: &mut [Value], interface: Option<&str>) {
+    let Some(interface) = interface else { return };
+    if let Some(entry) = nodes.iter_mut().find(|node| node["dialer-proxy"].is_null()) {
+        if entry["interface-name"].is_null() {
+            entry["interface-name"] = interface.into();
+        }
+    }
+}
+
 impl Kernel {
     pub async fn start(
         binary: &Path,
         config_dir: &Path,
         app_dir: &Path,
-        nodes: Vec<Value>,
+        mut nodes: Vec<Value>,
         hosts: &Mapping,
         exit: Option<&str>,
     ) -> AirResult<Self> {
         let network = crate::routing::RoutingFile::new(config_dir).network()?.settings;
         if exit.is_none() && !nodes.is_empty() {
             return Self::start_probes(binary, app_dir, nodes, hosts, &network, Self::probe_interface().as_deref()).await;
+        }
+        if exit == Some(crate::chains::EXIT_NAME) {
+            bind_chain_entrance(&mut nodes, Self::probe_interface().as_deref());
         }
         Self::start_diagnostic(binary, app_dir, nodes, hosts, exit, &network).await
     }
@@ -817,6 +832,22 @@ async fn probe_with_fallback<F: std::future::Future<Output = Probe>>(
 #[cfg(test)]
 mod probe_timing_tests {
     use super::*;
+
+    #[test]
+    fn chain_probe_binds_only_the_physical_entrance() {
+        let mut nodes: Vec<Value> = serde_yaml::from_str(
+            "- {name: first, dialer-proxy: upstream}\n- {name: upstream}\n- {name: exit, dialer-proxy: first}"
+        ).unwrap();
+        let original = nodes.clone();
+        bind_chain_entrance(&mut nodes, None);
+        assert_eq!(nodes, original);
+        bind_chain_entrance(&mut nodes, Some("Ethernet"));
+        assert_eq!(nodes[1]["interface-name"], "Ethernet");
+        assert_eq!(nodes[0], original[0]);
+        assert_eq!(nodes[2], original[2]);
+        bind_chain_entrance(&mut nodes, Some("Wi-Fi"));
+        assert_eq!(nodes[1]["interface-name"], "Ethernet");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn fallback_starts_on_failure_and_uses_only_remaining_time() {

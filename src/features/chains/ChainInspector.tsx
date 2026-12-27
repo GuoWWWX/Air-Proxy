@@ -6,6 +6,9 @@ import {
   ArrowDownToLine,
   ArrowUp,
   Check,
+  Copy,
+  Pause,
+  Save,
   MousePointerClick,
   Play,
   Plus,
@@ -30,7 +33,8 @@ import { Input } from '@/shared/ui/input'
 import { Label } from '@/shared/ui/label'
 import { showMessage } from '@/shared/ui/message'
 import { Separator } from '@/shared/ui/separator'
-import { air, type ChainProbeResult, type ChainRecord, type ExitVerification, type NodeRecord, type ProxyMode } from '@/platform/desktop/air'
+import type { ChainProbeResult, ChainRecord, NodeRecord, ProxyStatus } from '@/platform/desktop/air'
+import { latencyTone, NodeLatencyButton, ProbeSpinner } from '@/shared/ui/NodeLatencyButton'
 import { AirSelect } from '../../shared/ui/AirSelect'
 
 interface Props {
@@ -40,11 +44,15 @@ interface Props {
   chainName: string
   hops: string[]
   activeHopIndex: number | null
-  kernelPath: string
-  proxyRunning: boolean
-  proxyMode: ProxyMode
+  proxy: ProxyStatus
   proxyPending?: 'start' | 'stop'
-  verified?: ExitVerification
+  switchingNode: boolean
+  probe?: ChainProbeResult
+  pending: boolean
+  onVerify: () => void
+  onMeasure: (id: string) => void
+  isMeasuring: (id: string) => boolean
+  onPauseChain: () => void
   onSelectChain: (id: string) => void
   onNewChain: () => void
   onSaveChain: () => Promise<string>
@@ -54,9 +62,7 @@ interface Props {
   onChangeHops: (hops: string[]) => void
   onActiveHopChange: (index: number | null) => void
   onClose: () => void
-  onSettings: () => void
   onBind: () => void
-  onProbeResult: (result: ChainProbeResult) => void
   onError: (error: unknown) => void
 }
 
@@ -66,6 +72,15 @@ export function hopRoleLabel(index: number, total: number) {
   return tr('中转')
 }
 
+export function chainIsActive(proxy: ProxyStatus, id: string, hops: string[]) {
+  const target = proxy.target
+  return proxy.running && proxy.mode !== 'direct' && target?.kind === 'chain'
+    && (!target.id || target.id === id)
+    && target.hops.length === hops.length && hops.every((hop, i) => target.hops[i] === hop)
+}
+
+const iconButton = 'inline-flex size-7 shrink-0 cursor-pointer items-center justify-center text-primary transition-[color,scale] outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:scale-90 disabled:cursor-default disabled:opacity-40'
+
 export function ChainInspector({
   nodes,
   chains,
@@ -73,11 +88,15 @@ export function ChainInspector({
   chainName,
   hops,
   activeHopIndex,
-  kernelPath,
-  proxyRunning,
-  proxyMode,
+  proxy,
   proxyPending,
-  verified,
+  switchingNode,
+  probe,
+  pending,
+  onVerify,
+  onMeasure,
+  isMeasuring,
+  onPauseChain,
   onSelectChain,
   onNewChain,
   onSaveChain,
@@ -87,12 +106,9 @@ export function ChainInspector({
   onChangeHops,
   onActiveHopChange,
   onClose,
-  onSettings,
   onBind,
-  onProbeResult,
   onError,
 }: Props) {
-  const [pending, setPending] = useState(false)
   const binding = useDesktopBinding('chain', activeChainId)
   const [saving, setSaving] = useState(false)
   const [savedFeedback, setSavedFeedback] = useState(false)
@@ -103,7 +119,17 @@ export function ChainInspector({
   const nodeById = new Map(nodes.map(node => [node.id, node]))
   const readyHops = hops.filter(id => Boolean(id && nodeById.has(id)))
   const allFilled = hops.length >= 2 && readyHops.length === hops.length
-  const chainStartHint = proxyMode === 'direct' ? tr('切换为规则或全局模式后可启动链路') : undefined
+  const active = chainIsActive(proxy, activeChainId, hops)
+  const powerLabel = active ? tr('暂停此链路') : proxy.running ? tr('切换到此链路') : tr('启动此链路')
+  const saveLabel = saving ? tr('保存中…') : savedFeedback ? tr('已保存') : tr('保存链路')
+  const verified = probe && 'ip' in probe ? probe : undefined
+  const delay = verified?.latencyMs
+  const tone = delay == null ? undefined : latencyTone(delay)
+  const delayText = delay != null ? delay + ' ms' : !probe ? '—' : verified?.timedOut ? tr('超时') : tr('失败')
+  const delayTitle = [
+    tr('整链延迟'), verified?.exitLookupMs != null && tr('出口查询耗时 {0} ms', verified.exitLookupMs),
+    probe && 'error' in probe && probe.error,
+  ].filter(Boolean).join('\n')
   const chainOptions = chains.map(chain => ({
     value: chain.id,
     label: tr("{0}（{1} 跳）", chain.name, chain.hops.length),
@@ -158,31 +184,11 @@ export function ChainInspector({
     onActiveHopChange(index)
   }
 
-  async function verifyChain() {
-    if (!kernelPath) {
-      onError(tr('测速需要 Mihomo 诊断内核。请在下方设置内核路径，保存后再测速。'))
-      onSettings()
-      return
-    }
-    if (!allFilled) {
-      onError(tr('请先在左侧节点库依次点选并填满每一跳节点'))
-      return
-    }
-    setPending(true)
+  async function copyExit(ip: string) {
     try {
-      const outcome = await air.verify(kernelPath, hops)
-      onProbeResult(outcome)
-      showMessage({
-        type: 'success',
-        title: tr("整链可达 · {0} ms", outcome.latencyMs),
-        description: tr("出口 IP {0}", outcome.ip),
-      })
-    } catch (error) {
-      onProbeResult({ error: error instanceof Error ? error.message : String(error) })
-      onError(error)
-    } finally {
-      setPending(false)
-    }
+      await navigator.clipboard.writeText(ip)
+      showMessage({ type: 'success', title: tr('出口 IP 已复制') })
+    } catch (error) { onError(error) }
   }
 
   async function save() {
@@ -218,18 +224,29 @@ export function ChainInspector({
       className="flex h-full min-h-0 flex-col rounded-[11px] border border-border bg-card shadow-(--shadow-drawer)"
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <div className="flex items-center gap-2">
-          <span className="grid size-6.5 place-items-center rounded-[6px] bg-accent-soft text-primary">
-            <Waypoints className="size-3.5" />
-          </span>
-          <h2 className="text-sm font-semibold text-foreground">{tr("链路配置")}</h2>
+        <h2 className="text-sm font-semibold text-foreground">
+          <button type="button" className="flex cursor-pointer items-center gap-2 hover:text-primary" onClick={onClose} title={tr('收起链路配置')}>
+            <Waypoints className="size-4 text-primary" />{tr('链路配置')}
+          </button>
+        </h2>
+        <div className="flex items-center gap-1.5">
+          <button type="button" aria-label={powerLabel} aria-busy={Boolean(proxyPending)}
+            title={proxy.mode === 'direct' ? tr('切换为规则或全局模式后可启动链路') : powerLabel}
+            disabled={saving || switchingNode || Boolean(proxyPending) || (!active && (!allFilled || proxy.mode === 'direct'))}
+            className={cn(iconButton, active && 'text-success')}
+            onClick={active ? onPauseChain : onStartChain}>
+            {proxyPending ? <ProbeSpinner compact={false} /> : active
+              ? <Pause className="size-[18px] fill-current" />
+              : <Play className="size-[18px] fill-current" />}
+          </button>
+          <button type="submit" className={cn(iconButton, savedFeedback && 'text-success')}
+            aria-label={saveLabel} title={saveLabel} disabled={saving || !allFilled} aria-busy={saving}>
+            {saving ? <ProbeSpinner compact={false} /> : savedFeedback ? <Check className="size-[18px]" /> : <Save className="size-[18px]" />}
+          </button>
         </div>
-        <Button type="button" variant="ghost" size="icon-sm" aria-label={tr("关闭链路")} onClick={onClose}>
-          <X />
-        </Button>
       </div>
 
-      <div className="air-scroll flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 py-3.5">
+      <div className="air-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
         <div className="flex items-center gap-1.5">
           <div className="min-w-0 flex-1">
             <AirSelect
@@ -270,16 +287,20 @@ export function ChainInspector({
         <Separator />
 
         <ContextMenu>
-          <ContextMenuTrigger render={<div className="flex flex-1 flex-col gap-3.5" />}>
+          <ContextMenuTrigger render={<div className="flex flex-1 flex-col gap-2.5" />}>
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{tr('按顺序经过（{0} 跳）', hops.length)}</span>
-              <Badge variant="accent">{tr("最后一跳即为出口")}</Badge>
+              <div className="flex items-center gap-1.5">
+                <span className={cn('mono text-base font-bold tabular-nums',
+                  !probe ? 'text-muted-foreground' : tone === 'success' ? 'text-success' : tone === 'warning' ? 'text-warning' : 'text-destructive',
+                  pending && 'opacity-50')}
+                  title={delayTitle} role="status" aria-label={tr('整链延迟')}>{delayText}</span>
+                <button type="button" className={iconButton} onClick={onVerify} disabled={pending || !allFilled}
+                  aria-label={tr('测整链')} title={pending ? tr('探测中…') : tr('测整链')} aria-busy={pending}>
+                  {pending ? <ProbeSpinner compact={false} /> : <Zap className="size-4" />}
+                </button>
+              </div>
             </div>
-
-            <p className="flex items-center gap-1.5 rounded-[7px] border border-border bg-muted/55 px-2.5 py-2 text-[12px] text-muted-foreground dark:bg-background/60">
-              <MousePointerClick className="size-3.5 shrink-0 text-primary" />
-              <span>{tr("选中任意一跳后，在左侧节点列表直接点击节点即可填入")}</span>
-            </p>
 
             <div className="relative flex flex-col gap-2.5 pl-5">
               <div
@@ -300,7 +321,7 @@ export function ChainInspector({
                     tabIndex={0}
                     onClick={() => onActiveHopChange(index)}
                     onKeyDown={e => {
-                      if (e.key === 'Enter' || e.key === ' ') {
+                      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                         e.preventDefault()
                         onActiveHopChange(index)
                       }
@@ -375,7 +396,7 @@ export function ChainInspector({
                     </div>
 
                     {node ? (
-                      <div className="flex flex-col gap-1 rounded-[7px] border border-border bg-card px-2.5 py-2 shadow-2xs">
+                      <div className="flex flex-col gap-1 border-t border-border-subtle pt-2">
                         <div className="flex items-center justify-between gap-2">
                           <strong className="truncate text-xs font-semibold text-foreground">
                             <FlagText text={node.name} />
@@ -386,9 +407,7 @@ export function ChainInspector({
                           <span className="truncate">
                             <FlagText text={node.source} />
                           </span>
-                          <span className="mono shrink-0">
-                            {node.latestMs !== null ? `${node.latestMs} ms` : tr('待测速')}
-                          </span>
+                          <NodeLatencyButton compact node={node} testing={isMeasuring(node.id)} onMeasure={() => onMeasure(node.id)} />
                         </div>
                       </div>
                     ) : (
@@ -440,29 +459,22 @@ export function ChainInspector({
             <Button type="button" variant="secondary" size="sm" onClick={addHop} className="w-full">
               <Plus data-icon="inline-start" />{tr("添加一跳")}</Button>
 
-            <Separator />
-
-            <div className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/55 px-3 py-2 dark:bg-background/60">
-              <div className="flex flex-col">
-                <span className="text-xs font-medium text-foreground">{tr("应用分流")}</span>
-                <span className="text-[12px] text-muted-foreground">{tr("按 Windows 程序绑定当前链路")}</span>
+            {verified && (
+              <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2.5 text-xs">
+                <span className="shrink-0 text-muted-foreground">{tr('出口 IP')}</span>
+                {verified.ip ? (
+                  <Button type="button" variant="ghost" size="sm" className="mono min-w-0 gap-2 px-1 text-foreground"
+                    title={tr('复制出口 IP · {0}', verified.ip)} onClick={() => void copyExit(verified.ip!)}>
+                    <span className="truncate">{verified.ip}</span><Copy className="text-muted-foreground" />
+                  </Button>
+                ) : <span className="text-warning">{tr('出口查询失败')}</span>}
               </div>
+            )}
+            <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
+              <span className="text-xs font-medium text-foreground">{tr('应用分流')}</span>
               <Button type="button" variant="secondary" size="sm" onClick={onBind}>
                 <AppWindow data-icon="inline-start" />{tr("绑定应用")}</Button>
             </div>
-
-            {verified && (
-              <div
-                role="status"
-                className="flex items-center gap-2.5 rounded-[8px] border border-success/30 bg-success-soft px-3 py-2.5 text-success"
-              >
-                <Check className="size-4 shrink-0" />
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <strong className="mono text-xs font-semibold">{verified.ip}</strong>
-                  <span className="text-xs opacity-90">{verified.latencyMs}{tr(" ms · 整链出口可达")}</span>
-                </div>
-              </div>
-            )}
           </ContextMenuTrigger>
 
           <ContextMenuContent>
@@ -473,7 +485,7 @@ export function ChainInspector({
             <ContextMenuSeparator />
             <ContextMenuItem disabled={saving || !allFilled} onClick={() => void save()}>
               <Check />{tr("保存当前链路")}</ContextMenuItem>
-            <ContextMenuItem disabled={pending || !allFilled} onClick={() => void verifyChain()}>
+            <ContextMenuItem disabled={pending || !allFilled} onClick={onVerify}>
               <Zap />
               {pending ? tr('探测中…') : tr('测整链')}
             </ContextMenuItem>
@@ -481,50 +493,6 @@ export function ChainInspector({
         </ContextMenu>
       </div>
 
-      <div className="flex shrink-0 flex-col gap-1.5 border-t border-border px-4 py-3">
-        {chainStartHint && (
-          <p className="text-[12px] text-muted-foreground">{chainStartHint}</p>
-        )}
-        <div className="flex flex-col gap-1.5">
-          <div className="grid grid-cols-2 gap-1.5">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="w-full"
-              disabled={pending || !allFilled}
-              onClick={() => void verifyChain()}
-            >
-              <Zap data-icon="inline-start" />
-              {pending ? tr('探测中…') : tr('测整链')}
-            </Button>
-            <Button
-              type="submit"
-              variant={savedFeedback ? 'subtle' : 'secondary'}
-              size="sm"
-              className="w-full"
-              disabled={saving || !allFilled}
-            >
-              <Check data-icon="inline-start" />
-              {saving ? tr('保存中…') : savedFeedback ? tr('已保存') : tr('保存链路')}
-            </Button>
-          </div>
-          <Button
-            type="button"
-            variant="default"
-            size="sm"
-            className="w-full"
-            disabled={!allFilled || saving || Boolean(proxyPending) || proxyMode === 'direct'}
-            aria-busy={proxyPending === 'start' || undefined}
-            onClick={onStartChain}
-          >
-            <Play data-icon="inline-start" />
-            {proxyRunning
-              ? (proxyPending === 'start' ? tr('正在切换链路…') : tr('切换到此链路'))
-              : (proxyPending === 'start' ? tr('正在启动…') : tr('启动此链路'))}
-          </Button>
-        </div>
-      </div>
     </form>
   )
 }

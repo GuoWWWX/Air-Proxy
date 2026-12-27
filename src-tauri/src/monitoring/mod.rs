@@ -13,7 +13,7 @@ use tokio::{
 };
 
 pub const BASE_FOREGROUND_CONCURRENCY: usize = 32;
-pub const BACKGROUND_CONCURRENCY: usize = 8;
+pub const BACKGROUND_CONCURRENCY: usize = 3;
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 pub const TIMEOUT: Duration = Duration::from_secs(12);
 pub const BACKGROUND_INTERVAL: Duration = Duration::from_secs(300);

@@ -2,7 +2,7 @@ import { tr } from '@/shared/i18n/messages'
 import { AnimatePresence, motion } from 'motion/react'
 import { cn } from '@/shared/lib/utils'
 
-function ProbeSpinner({ compact }: { compact: boolean }) {
+export function ProbeSpinner({ compact }: { compact: boolean }) {
   return (
     <svg
       viewBox="0 0 20 20"
@@ -32,8 +32,12 @@ function ProbeSpinner({ compact }: { compact: boolean }) {
   )
 }
 
+export function latencyTone(ms: number) {
+  return ms <= 500 ? 'success' : ms < 1000 ? 'warning' : 'danger'
+}
+
 export function NodeLatencyButton({ node, compact = false, testing, onMeasure, disabled, className }: {
-  node: { name: string; latestMs: number | null; status: 'available' | 'timeout' | 'unreachable' | null }
+  node: { name: string; latestMs: number | null; status: 'available' | 'timeout' | 'unreachable' | null; measuredAt?: number | null; jitterMs?: number | null }
   compact?: boolean
   testing: boolean
   onMeasure: () => void
@@ -41,6 +45,11 @@ export function NodeLatencyButton({ node, compact = false, testing, onMeasure, d
   className?: string
 }) {
   const ms = node.latestMs
+  const details = [
+    node.measuredAt && tr('上次测速 {0}', new Date(node.measuredAt).toLocaleString()),
+    node.jitterMs != null && tr('24 小时平均延迟变化 {0} ms', node.jitterMs),
+    tr('点击重新测速'),
+  ].filter(Boolean).join('\n')
   const label =
     ms !== null
       ? `${ms} ms`
@@ -54,10 +63,11 @@ export function NodeLatencyButton({ node, compact = false, testing, onMeasure, d
   if (testing) {
     toneClass = 'bg-accent-soft text-primary'
   } else if (ms !== null) {
+    const tone = latencyTone(ms)
     toneClass =
-      ms <= 500
+      tone === 'success'
         ? 'bg-success-soft text-success hover:bg-success/20'
-        : ms < 1000
+        : tone === 'warning'
           ? 'bg-warning-soft text-warning hover:bg-warning/20'
           : 'bg-danger-soft text-destructive hover:bg-destructive/20'
   } else if (node.status === 'timeout' || node.status === 'unreachable') {
@@ -70,7 +80,7 @@ export function NodeLatencyButton({ node, compact = false, testing, onMeasure, d
       data-testing={testing || undefined}
       disabled={testing || disabled}
       aria-busy={testing || undefined}
-      title={testing ? tr('正在测速…') : tr('点击重新测速')}
+      title={testing ? tr('正在测速…') : details}
       aria-label={testing ? tr("{0}，正在测速", node.name) : tr("{0}，{1}，点击测速", node.name, label)}
       onClick={event => {
         event.stopPropagation()

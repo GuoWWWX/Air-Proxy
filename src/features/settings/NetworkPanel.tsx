@@ -285,13 +285,13 @@ export function NetworkPanel({ page, kernelPath, sources = [] }: { page: Network
         {optionalNumber('mixedPort', tr('HTTP / SOCKS 混合端口'), 1, 65535, tr('留空时优先使用 7890。如已占用，Air Proxy 会使用空闲端口，并在 7890 释放后接收该端口的本地 TCP 代理连接。'))}
         {toggle('allowLan', tr('允许局域网连接'), tr('允许 IPv4 私网设备使用本机的代理端口，仅在信任的网络中开启。'))}
         {list('systemProxyBypass', tr('Windows 系统代理绕过列表'), tr('默认已自动绕过本机与局域网地址，此处填写需要额外绕过的地址或通配符，每行一个。'), '<local>\n*.lan')}
-        {toggle('ipv6', tr('允许 IPv6'), tr('允许代理内核使用 IPv6 网络。关闭时也会禁用 AAAA 解析。'))}
+        {toggle('ipv6', tr('允许 IPv6'), tr('控制内核使用 IPv6。关闭后内核停用 AAAA 解析，TUN 仍接管 IPv6 流量，不改 Windows 网卡。'))}
         {toggle('tcpConcurrent', tr('TCP 并发连接'), tr('同时尝试域名对应的多个 IP，使用最先成功的连接。'))}
         {toggle('blockQuic', tr('拦截境外 UDP 443'), tr('仅在规则模式的默认代理出口生效。支持回退的应用可改用 TCP，只支持 UDP 443 的服务可能无法连接。'))}
       </Section>}
       {page === 'monitoring' && <Section title={tr("延迟测试目标")} hint={tr("节点卡片、顶栏和后台测速使用同一目标。")}>
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="probeIntervalMinutes">{tr("后台测速间隔（分钟）")}</Label>
+          <Label htmlFor="probeIntervalMinutes">{tr("自动测速间隔（分钟）")}</Label>
           <Input id="probeIntervalMinutes" type="number" required min={1} max={1440} value={values.probeIntervalMinutes || ''} onChange={e => update('probeIntervalMinutes', Number(e.target.value))} />
         </div>
         <div className="flex flex-col gap-1.5">

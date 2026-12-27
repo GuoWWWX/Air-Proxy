@@ -24,6 +24,7 @@ Cross-platform proxy client powered by the Mihomo core, supporting Windows deskt
 
 - **Subscriptions & YAML / JS Extensions**: Import via URL, local Clash YAML file, or QR code; filter across multiple subscriptions, preserve per-node/per-group local overrides, inspect effective configs with syntax highlighting, and transform profiles with sandboxed QuickJS scripts.
 - **Node Library & Multi-Hop Chains**: Switch between card and list views across three density levels; run single-node or concurrent batch latency probes, inspect 24h availability and latency metrics, create custom strategy groups (`select` / `url-test` / `fallback`), and build visual multi-hop proxy chains (`dialer-proxy`) with end-to-end exit verification.
+- **Website Monitoring & Node Comparison on Windows**: Add sites to the dashboard to see the last 16 measurements alongside subscription usage. Select up to four nodes to compare response times, success rates, variation and timeouts.
 - **Routing & Live Diagnostics**: Full Clash / Mihomo rule syntax and `rule-providers` support with subscription rule inheritance plus per-app / per-domain overrides; view live throughput bars, exit IP & reputation badges, active connections, and historical connection logs.
 - **Native Traffic Capture**:
   - **Windows (Tauri 2 + Rust + WebView2)**: Independent System Proxy and TUN Service (`AirTunService` + Wintun) toggles, DPAPI + SQLite encrypted storage, system tray controls, and launch-on-boot support.
@@ -36,6 +37,8 @@ Cross-platform proxy client powered by the Mihomo core, supporting Windows deskt
 
 ### Windows Desktop (Dark / Light)
 
+These screenshots use sample data. Click an image to view it at full size.
+
 <table>
   <tr>
     <th width="50%">Dashboard · Dark</th>
@@ -46,11 +49,11 @@ Cross-platform proxy client powered by the Mihomo core, supporting Windows deskt
     <td><img src="docs/screenshots/desktop-dashboard-light.png" alt="Windows Dashboard Light" width="100%" /></td>
   </tr>
   <tr>
-    <th>Node Library · Dark</th>
+    <th>Node Library & Chain Configuration · Dark</th>
     <th>Node Library · Light</th>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/desktop-nodes-dark.png" alt="Windows Nodes Dark" width="100%" /></td>
+    <td><img src="docs/screenshots/desktop-nodes-dark.png" alt="Windows Node Library and Chain Configuration Dark" width="100%" /></td>
     <td><img src="docs/screenshots/desktop-nodes-light.png" alt="Windows Nodes Light" width="100%" /></td>
   </tr>
   <tr>
@@ -91,7 +94,7 @@ Download official builds from **[GitHub Releases](https://github.com/GuoWWWX/Air
 | Platform | Artifacts | Requirements & Notes |
 | --- | --- | --- |
 | **Windows x64** | `Air-Proxy-<version>-windows-x64-setup.exe` | Windows 10 / 11 x64 (`x86-64-v2` CPU required for bundled Mihomo). Confirm UAC elevation once when enabling TUN for the first time; later upgrades run incrementally inside **Settings → About**. |
-| **Android** | `Air-Proxy-Android-<version>-arm64-v8a.apk`<br />`armeabi-v7a` / `x86_64` / `universal` | `arm64-v8a` fits most modern phones; use `universal` if unsure. **Settings → About** checks for new releases and surfaces the best matching ABI APK link. |
+| **[Android 1.1.9](https://github.com/GuoWWWX/Air-Proxy/releases/tag/v1.1.9)** | `Air-Proxy-<version>-android-arm64-v8a.apk`<br />`armeabi-v7a` / `x86_64` / `universal` | `arm64-v8a` fits most modern phones; use `universal` if unsure. **Settings → About** checks for new releases and surfaces the best matching ABI APK link. |
 
 ---
 

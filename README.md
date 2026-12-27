@@ -24,6 +24,7 @@
 
 - **订阅与 YAML / JS 扩展**：支持链接、本地 Clash YAML 文件与二维码导入；支持多订阅协同筛选、单节点与分组本地覆写、内置编辑器语法高亮及 QuickJS 沙箱扩展脚本。
 - **节点库与多跳链路**：支持卡片 / 列表视图与三档信息密度，提供单节点及并发批量测速、24 小时可用率与延迟统计、自建策略组（`select` / `url-test` / `fallback`），以及可视化的多跳链式代理（`dialer-proxy`）与整链探测。
+- **Windows 网站监测与节点对比**：在仪表盘添加常用网站，查看最近 16 次响应耗时和各订阅的流量用量。在节点库多选最多 4 个节点，对比连接耗时、成功率、波动和超时。
 - **分流规则与实时诊断**：遵循 Clash / Mihomo 规则语法与 `rule-providers`，支持订阅规则继承与按应用 / 域名的精细策略覆盖；提供实时速率曲线、出口 IP / 信誉探测以及「实时连接」与「连接日志」排障视图。
 - **双端原生网络接管**：
   - **Windows（Tauri 2 + Rust + WebView2）**：系统代理与虚拟网卡（`AirTunService` + Wintun）独立切换，支持本地加密存储（DPAPI + SQLite）、托盘控制与开机自启。
@@ -36,6 +37,8 @@
 
 ### Windows 桌面端（深色 / 浅色）
 
+以下截图使用示例数据。点击图片可查看大图。
+
 <table>
   <tr>
     <th width="50%">仪表盘 · 深色主题</th>
@@ -46,11 +49,11 @@
     <td><img src="docs/screenshots/desktop-dashboard-light.png" alt="Windows Dashboard Light" width="100%" /></td>
   </tr>
   <tr>
-    <th>节点库 · 深色主题</th>
+    <th>节点库与链路配置 · 深色主题</th>
     <th>节点库 · 浅色主题</th>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/desktop-nodes-dark.png" alt="Windows Nodes Dark" width="100%" /></td>
+    <td><img src="docs/screenshots/desktop-nodes-dark.png" alt="Windows Node Library and Chain Configuration Dark" width="100%" /></td>
     <td><img src="docs/screenshots/desktop-nodes-light.png" alt="Windows Nodes Light" width="100%" /></td>
   </tr>
   <tr>
@@ -91,7 +94,7 @@
 | 平台 | 安装包 / 分发方式 | 系统要求与说明 |
 | --- | --- | --- |
 | **Windows x64** | `Air-Proxy-<版本>-windows-x64-setup.exe` | 支持 Windows 10 / 11 x64，随附 Mihomo 内核要求 CPU 支持 `x86-64-v2`。首次开启「虚拟网卡」时按提示完成服务安装授权；后续可通过应用内 **设置 → 关于 → 检查更新** 增量升级。 |
-| **Android** | `Air-Proxy-Android-<版本>-arm64-v8a.apk`<br />`armeabi-v7a` / `x86_64` / `universal` | 推荐主流手机下载 `arm64-v8a`；不确定设备架构可选择 `universal` 通用包。应用内 **设置 → 关于** 会自动检查新版本并匹配当前架构提供下载直链。 |
+| **[Android 1.1.9](https://github.com/GuoWWWX/Air-Proxy/releases/tag/v1.1.9)** | `Air-Proxy-<版本>-android-arm64-v8a.apk`<br />`armeabi-v7a` / `x86_64` / `universal` | 推荐主流手机下载 `arm64-v8a`；不确定设备架构可选择 `universal` 通用包。应用内 **设置 → 关于** 会自动检查新版本并匹配当前架构提供下载直链。 |
 
 ---
 

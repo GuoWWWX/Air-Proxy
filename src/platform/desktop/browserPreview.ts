@@ -15,7 +15,7 @@ import type {
   Progress,
   ProxyAction,
   ProxyConnection,
-  ProxyConnectivity,
+  WebsiteSample,
   ProxyExit,
   ProxyStatus,
   ProxyTarget,
@@ -977,13 +977,11 @@ export const browserAir = {
   verify: async (_kernelPath: string, hops: string[]): Promise<ExitVerification> => {
     await sleep(420)
     const resolved = resolveDemoChain(hops)
-    const latencyMs = resolved.reduce((sum, node, index) => {
-      const hopMs = node.latestMs ?? (state.nodes.find(n => n.record.id === node.id)?.baseMs ?? 120)
-      return sum + (index === 0 ? hopMs : Math.round(hopMs * 0.65))
-    }, 0)
     return {
       ip: resolveDemoExitIp(resolved[resolved.length - 1]!),
-      latencyMs,
+      latencyMs: 264,
+      exitLookupMs: 2183,
+      timedOut: false,
     }
   },
 
@@ -1004,23 +1002,15 @@ export const browserAir = {
     return { ip: '203.0.113.24', countryCode: 'JP', city: 'Tokyo', kind: 'residential', quality: 'lowRisk' }
   },
 
-  proxyConnectivity: async (sessionId: string): Promise<ProxyConnectivity> => {
-    await sleep(600)
+  proxyConnectivity: async (sessionId: string, address: string): Promise<WebsiteSample> => {
+    await sleep(500)
     if (proxyState.sessionId !== sessionId) throw new Error('代理会话已变更')
-    return { youtube: 162, google: 148, github: 207, chatgpt: null, wikipedia: 191, cloudflare: 136, bing: 182 }
+    const ms = address.includes('chatgpt.com') ? 1420 : 90 + Math.floor(Math.random() * 240)
+    return { firstMs: ms + 520, reusedMs: [ms - 25, ms, ms + 10], timedOut: false, failed: false, status: address.endsWith('generate_204') ? 204 : 200 }
   },
 
-  openServiceLink: async (service: keyof ProxyConnectivity): Promise<void> => {
-    const homepages = {
-      google: 'https://www.google.com/',
-      github: 'https://github.com/',
-      youtube: 'https://www.youtube.com/',
-      chatgpt: 'https://chatgpt.com/',
-      wikipedia: 'https://en.wikipedia.org/',
-      cloudflare: 'https://www.cloudflare.com/',
-      bing: 'https://www.bing.com/',
-    }
-    window.open(homepages[service], '_blank', 'noopener,noreferrer')
+  openServiceLink: async (address: string): Promise<void> => {
+    if (/^https?:\/\//i.test(address)) window.open(address, '_blank', 'noopener,noreferrer')
   },
 
   proxyTelemetry: async (): Promise<ProxyTelemetry | null> => sampleBrowserTelemetry(),
@@ -1028,6 +1018,9 @@ export const browserAir = {
     telemetryState.closedLogs = []
   },
   closeMatchingConnections: async (): Promise<void> => undefined,
+  disconnectConnection: async (): Promise<void> => { throw new Error('仅桌面版支持') },
+  testStability: async (): Promise<never> => { throw new Error('仅桌面版支持') },
+  cancelStability: async (): Promise<void> => undefined,
 
   proxyControl: async (request: ProxyAction): Promise<ProxyStatus> => {
     await sleep(request.action === 'start' ? 150 : 80)

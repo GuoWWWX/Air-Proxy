@@ -56,6 +56,8 @@ pub enum Action {
     SelectNode {
         id: String,
         group_id: Option<String>,
+        #[serde(default)]
+        smooth: bool,
     },
     Stop,
     Mode {
@@ -603,7 +605,24 @@ impl Runtime {
         self.active.as_ref().map(|active| active.port)
     }
 
-    pub async fn select_node(&mut self, mut config: config::ProxyConfig) -> AirResult<()> {
+    pub async fn disconnect(&self, session: &str, id: &str) -> AirResult<()> {
+        let active = self.active.as_ref().filter(|a| a.session_id == session).ok_or("代理会话已变更")?;
+        let connections = active.kernel.connections().await?.connections.unwrap_or_default();
+        if connections.iter().any(|c| c.id == id && !c.metadata.internal()) {
+            active.kernel.close_connections(&[id.to_owned()]).await?;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if active.kernel.connections().await?.connections.unwrap_or_default().iter().any(|c| c.id == id) {
+                return Err("连接仍在使用，请重试".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn select_node(&mut self, config: config::ProxyConfig) -> AirResult<()> {
+        self.switch_node(config, false).await
+    }
+
+    pub async fn switch_node(&mut self, mut config: config::ProxyConfig, smooth: bool) -> AirResult<()> {
         let active = self.active.as_mut().ok_or("代理已停止，请重新启动")?;
         // Keep the existing inbound and TUN configuration while updating outbound rules.
         config.apply_network(&active.network, active.tun, active.yaml["dns"]["fake-ip-range"].as_str())?;
@@ -615,6 +634,11 @@ impl Runtime {
         let chain_changed = matches!(&config.target, StartTarget::Chain { .. })
             && config.yaml["proxies"] != active.yaml["proxies"];
         let outbound_changed = config.global != active.global || chain_changed;
+        let preserve = smooth && outbound_changed && !rules_changed && self.mode != Mode::Direct
+            && matches!((&active.target, &config.target),
+                (StartTarget::Node { id: old, .. }, StartTarget::Node { id: new, .. }) if old != new)
+            && active.outbound.hops.len() == 1 && config.outbound.hops.len() == 1
+            && config::same_node_policy(&active.yaml, &config.yaml);
 
         let reuse = active.outbound.hops.len() == 1 && config.outbound.hops.len() == 1
             && active.source_ids == config.source_ids && config::prepare_node_switch(&active.yaml, &mut config.yaml);
@@ -649,7 +673,7 @@ impl Runtime {
         active.source_ids = config.source_ids;
         active.rule_source_id = config.rule_source_id;
         active.yaml = config.yaml;
-        if outbound_changed || rules_changed {
+        if !preserve && (outbound_changed || rules_changed) {
             if let Ok(snapshot) = active.kernel.connections().await {
                 let proxied_ids: Vec<String> = snapshot
                     .connections

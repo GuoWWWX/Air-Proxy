@@ -6,12 +6,17 @@ import {
   type CustomGroup,
   type CustomGroupInput,
   type Library,
+  type SubscriptionSource,
   type Progress,
 } from '@/platform/desktop/air'
 import { showMessage } from '@/shared/ui/message'
+import { isTauri } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 
 export function useNodes() {
   const [library, setLibrary] = useState<Library>({ nodes: [], sources: [], groups: [] })
+  const [refreshing, setRefreshing] = useState<string[]>([])
+  const refreshingSet = useRef(new Set<string>())
   const [loaded, setLoaded] = useState(false)
   const [customGroups, setCustomGroups] = useState<CustomGroup[]>([])
   const [progress, setProgress] = useState<Progress>()
@@ -27,6 +32,7 @@ export function useNodes() {
   const [defaultKernelPath, setDefaultKernelPath] = useState('')
   const kernelPath = kernelOverride || defaultKernelPath
   const [background, setBackground] = useState(() => preferences.getItem('air.backgroundMonitoring') !== '0')
+  const [autoVisible, setAutoVisible] = useState(() => preferences.getItem('air.visibleMonitoring') === '1')
   const [backgroundError, setBackgroundError] = useState('')
   const hasNodes = library.nodes.length > 0
   const libraryQueue = useRef(Promise.resolve())
@@ -48,7 +54,9 @@ export function useNodes() {
 
   useEffect(() => {
     let current = true
-    void air.background(kernelPath, background && Boolean(kernelPath) && hasNodes).then(
+    if (!loaded) return
+    const ready = Boolean(kernelPath) && hasNodes
+    void air.background(kernelPath, ready && background, ready && autoVisible).then(
       () => { if (current) setBackgroundError('') },
       error => {
         if (!current) return
@@ -58,7 +66,7 @@ export function useNodes() {
       },
     )
     return () => { current = false }
-  }, [background, hasNodes, kernelPath])
+  }, [background, autoVisible, loaded, hasNodes, kernelPath])
 
   const refreshGroups = useCallback(async () => {
     const request = ++groupRequest.current
@@ -93,6 +101,27 @@ export function useNodes() {
       }),
     }))
   }), [queueLibraryUpdate])
+
+  useEffect(() => {
+    if (!isTauri()) return
+    const pending = new Set<string>()
+    let timer: number | undefined
+    const saved = listen<string>('air://probe-saved', ({ payload }) => {
+      pending.add(payload)
+      if (timer !== undefined) return
+      timer = window.setTimeout(() => {
+        timer = undefined
+        const ids = [...pending]
+        pending.clear()
+        void refreshMetrics(ids).catch(error => setBackgroundError(String(error)))
+      }, 500)
+    })
+    const failure = listen<string | null>('air://monitor-error', ({ payload }) => setBackgroundError(payload ?? ''))
+    return () => {
+      window.clearTimeout(timer)
+      for (const listener of [saved, failure]) void listener.then(unlisten => unlisten(), () => {})
+    }
+  }, [refreshMetrics])
 
   const poll = useCallback(() => {
     const version = batchVersion.current
@@ -169,6 +198,11 @@ export function useNodes() {
     preferences.setItem('air.backgroundMonitoring', enabled ? '1' : '0')
   }
 
+  function toggleAutoVisible(enabled: boolean) {
+    setAutoVisible(enabled)
+    preferences.setItem('air.visibleMonitoring', enabled ? '1' : '0')
+  }
+
   async function saveCustomGroup(input: CustomGroupInput) {
     const saved = await air.saveCustomGroup(input)
     await refreshGroups()
@@ -196,7 +230,51 @@ export function useNodes() {
     preferences.setItem('air.kernelPath', path)
   }
 
+  function syncSubscriptions(items: SubscriptionSource[], onError: (error: string) => void) {
+    const targets = items.filter(
+      source => source.details && source.details.kind !== 'file' && !refreshingSet.current.has(source.id),
+    )
+    if (!targets.length) return
+
+    for (const source of targets) refreshingSet.current.add(source.id)
+    setRefreshing([...refreshingSet.current])
+
+    const single = items.length === 1 && targets.length === 1
+    let succeeded = 0
+    const errors: string[] = []
+
+    const jobs = targets.map(async source => {
+      try {
+        await air.refreshSubscription(source.id)
+        succeeded++
+        await refresh()
+        if (single) {
+          showMessage({ type: 'success', title: tr('已同步「{0}」', source.name) })
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        errors.push(`${source.name}：${reason}`)
+        await refresh().catch(() => undefined)
+        if (single) {
+          onError(`${source.name}：${reason}`)
+        }
+      } finally {
+        refreshingSet.current.delete(source.id)
+        setRefreshing([...refreshingSet.current])
+      }
+    })
+
+    if (!single) {
+      void Promise.allSettled(jobs).then(() => {
+        if (errors.length) onError(errors.join('；'))
+        else if (succeeded) showMessage({ type: 'success', title: tr('全部订阅已同步') })
+      })
+    }
+  }
+
   return {
+    refreshing,
+    syncSubscriptions,
     library,
     loaded,
     customGroups,
@@ -213,6 +291,8 @@ export function useNodes() {
     kernelOverride,
     defaultKernelPath,
     background,
+    autoVisible,
+    toggleAutoVisible,
     backgroundError,
     refresh,
     poll,

@@ -491,7 +491,9 @@ export function App() {
   const [chainName, setChainName] = useState(() => initialChain?.name ?? '')
   const [hops, setHops] = useState<string[]>(() => initialChain?.hops ?? ['', ''])
   const [activeHopIndex, setActiveHopIndex] = useState<number | null>(0)
-  const [chainProbe, setChainProbe] = useState<{ key: string; result: ChainProbeResult }>()
+  const [chainProbe, setChainProbe] = useState<ChainProbeResult>()
+  const [probingChain, setProbingChain] = useState(false)
+  const probeRequest = useRef(0)
   const [tunSetup, setTunSetup] = useState<'install' | 'enable' | null>(null)
   const [installingTun, setInstallingTun] = useState(false)
   const [policyConnection, setPolicyConnection] = useState<ProxyConnection | null>(null)
@@ -507,9 +509,13 @@ export function App() {
   const outboundGroup = outboundGroupId ? store.customGroups.find(group => group.id === outboundGroupId) : undefined
   const activeTheme = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme
   const running = store.progress?.running
-  const probeKey = JSON.stringify(hops.map(id => [id, store.library.nodes.find(node => node.id === id)?.probeRevision]))
-  const probe = chainProbe?.key === probeKey ? chainProbe.result : undefined
-  const verified = probe && 'ip' in probe ? probe : undefined
+  const probeKey = JSON.stringify([store.kernelPath, hops.map(id => [id, store.library.nodes.find(node => node.id === id)?.probeRevision])])
+  useLayoutEffect(() => {
+    probeRequest.current++
+    setProbingChain(false)
+    setChainProbe(undefined)
+  }, [probeKey])
+  const verified = chainProbe && 'ip' in chainProbe && chainProbe.ip ? chainProbe : undefined
 
   const onError = useCallback((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
@@ -945,7 +951,7 @@ export function App() {
       rememberPreferredNode(id, groupId)
       return
     }
-    const next = await proxy.control({ action: 'selectNode', id, groupId })
+    const next = await proxy.control({ action: 'selectNode', id, groupId, smooth: preferences.getItem('air.smoothSwitch') === '1' })
     if (next?.outbound?.hops[0]?.id === id && preferenceVersion.current === version) {
       rememberPreferredNode(id, groupId)
     }
@@ -1022,6 +1028,27 @@ export function App() {
       target,
       switchRunning,
     })
+  }
+
+  async function verifyCurrentChain() {
+    if (probingChain) return
+    if (!store.kernelPath) {
+      onError(tr('请先在设置里选择本机的 Mihomo 内核'))
+      openSettings('kernel')
+      return
+    }
+    const request = ++probeRequest.current
+    setProbingChain(true)
+    try {
+      const result = await air.verify(store.kernelPath, hops)
+      if (probeRequest.current === request) setChainProbe(result)
+    } catch (error) {
+      if (probeRequest.current !== request) return
+      setChainProbe({ error: error instanceof Error ? error.message : String(error) })
+      onError(error)
+    } finally {
+      if (probeRequest.current === request) setProbingChain(false)
+    }
   }
 
   async function startCurrentChain() {
@@ -1121,7 +1148,7 @@ export function App() {
                   store={store}
                   proxy={proxy.status}
                   exitLookup={proxy.exitLookup}
-                  connectivityLookup={proxy.connectivityLookup}
+                  websites={proxy.websites}
                   telemetry={proxy.telemetry}
                   preferredNode={preferredNode}
                   outboundGroupName={outboundGroup?.name}
@@ -1133,14 +1160,6 @@ export function App() {
                   onConnections={() => navigate('connections')}
                   onRouting={() => openRouting('home')}
                   onNodes={() => navigate('nodes')}
-                  onOpenGroup={(sourceId, name) => {
-                    if (sourceId && !selectedSubscriptionIds.includes(sourceId)
-                      && store.library.sources.some(source => source.id === sourceId)) {
-                      setSelectedSubscriptionIds([...selectedSubscriptionIds, sourceId])
-                    }
-                    setRequestedNodeScope(prev => ({ scope: { kind: 'group', sourceId, name }, token: (prev?.token ?? 0) + 1 }))
-                    navigate('nodes')
-                  }}
                   onConfigureConnection={setPolicyConnection}
                   pending={proxy.pending}
                   onToggle={toggleProxy}
@@ -1223,11 +1242,15 @@ export function App() {
                         chainName={chainName}
                         hops={hops}
                         activeHopIndex={activeHopIndex}
-                        kernelPath={store.kernelPath}
-                        proxyRunning={proxy.status.running}
-                        proxyMode={proxy.status.mode}
+                        proxy={proxy.status}
                         proxyPending={proxy.pending}
-                        verified={verified}
+                        switchingNode={Boolean(proxy.selectingNodeId)}
+                        probe={chainProbe}
+                        pending={probingChain}
+                        onVerify={() => void verifyCurrentChain()}
+                        onMeasure={id => void store.measure(id).catch(onError)}
+                        isMeasuring={store.isMeasuring}
+                        onPauseChain={() => void controlProxy({ action: 'stop' })}
                         onSelectChain={selectSavedChain}
                         onNewChain={startNewChain}
                         onSaveChain={saveChain}
@@ -1237,9 +1260,7 @@ export function App() {
                         onChangeHops={setHops}
                         onActiveHopChange={setActiveHopIndex}
                         onClose={() => setInspector({ kind: 'none' })}
-                        onSettings={() => openSettings('kernel')}
                         onBind={() => openRouting('nodes')}
-                        onProbeResult={result => setChainProbe({ key: probeKey, result })}
                         onError={onError}
                       />
                     )
@@ -1269,7 +1290,7 @@ export function App() {
                   visitKey={visits.connections}
                   proxy={proxy.status}
                   telemetry={proxy.telemetry}
-                  probe={probe}
+                  probe={chainProbe}
                   hops={hops}
                   chainName={chainName}
                   nodes={store.library.nodes}

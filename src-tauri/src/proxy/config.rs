@@ -21,6 +21,29 @@ pub struct ProxyConfig {
     quic_fallback_index: Option<usize>,
 }
 
+// Only the plain GLOBAL selection may change. Compare everything else, including
+// inherited groups, DNS, providers and proxies pinned by other rules.
+pub(super) fn same_node_policy(previous: &Value, next: &Value) -> bool {
+    fn policy(yaml: &Value) -> Option<Value> {
+        let mut copy = yaml.clone();
+        let groups = copy["proxy-groups"].as_sequence_mut()?;
+        let global = groups.iter_mut().find(|g| g["name"] == "GLOBAL" && g["type"] == "select")?;
+        let members = global["proxies"].as_sequence()?.clone();
+        if members.is_empty() { return None; }
+        global["proxies"] = Value::Null;
+        let proxies = copy["proxies"].as_sequence_mut()?;
+        for name in &members {
+            let node = proxies.iter().find(|p| &p["name"] == name)?;
+            if !node["dialer-proxy"].is_null() || matches!(node["type"].as_str(), None | Some("direct" | "reject")) {
+                return None;
+            }
+        }
+        proxies.retain(|p| !members.contains(&p["name"]));
+        Some(copy)
+    }
+    policy(previous).is_some_and(|old| policy(next).as_ref() == Some(&old))
+}
+
 // Reuse only single-node exits that already loaded successfully. A new rule,
 // DNS mapping, dependency, or subscription group keeps the full reload path.
 pub(super) fn prepare_node_switch(previous: &Value, next: &mut Value) -> bool {
@@ -615,6 +638,27 @@ pub fn compile(
 mod tests {
     use super::*;
     use crate::{routing::{Matcher, Rule}, subscriptions::parse};
+
+    #[test]
+    fn smooth_switch_requires_unchanged_policy_and_plain_exits() {
+        let config = |name: &str| serde_yaml::from_str::<Value>(&format!(
+            "proxies: [{{name: {name}, type: http, server: 127.0.0.1, port: 8080}}]\nproxy-groups: [{{name: GLOBAL, type: select, proxies: [{name}]}}]\nrules: ['MATCH,GLOBAL']"
+        )).unwrap();
+        let a = config("A");
+        let b = config("B");
+        assert!(same_node_policy(&a, &b));
+        for key in ["rules", "rule-providers", "hosts", "dns", "tun", "mode"] {
+            let mut changed = b.clone();
+            changed[key] = "different".into();
+            assert!(!same_node_policy(&a, &changed), "{key}");
+        }
+        let mut chain = b.clone();
+        chain["proxies"][0]["dialer-proxy"] = "A".into();
+        assert!(!same_node_policy(&a, &chain));
+        let mut direct = b;
+        direct["proxies"][0]["type"] = "direct".into();
+        assert!(!same_node_policy(&a, &direct));
+    }
 
     #[test]
     fn only_reuses_loaded_nodes_with_the_same_rules_and_hosts() {

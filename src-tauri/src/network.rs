@@ -569,6 +569,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saved_ipv6_policy_survives_reopen_and_gates_aaaa_without_changing_preference() {
+        use crate::routing::RoutingFile;
+        let dir = tempfile::tempdir().unwrap();
+        for (ipv6, dns_ipv6) in [(true, false), (true, true), (false, true), (false, false)] {
+            let file = RoutingFile::new(dir.path());
+            let mut doc = file.network().unwrap();
+            doc.settings.ipv6 = ipv6;
+            doc.settings.dns_ipv6 = dns_ipv6;
+            file.save_network(&doc.settings, &doc.revision).unwrap();
+            let reopened = RoutingFile::new(dir.path());
+            reopened.upgrade_factory_network().unwrap();
+            let saved = reopened.network().unwrap().settings;
+            assert_eq!((saved.ipv6, saved.dns_ipv6), (ipv6, dns_ipv6));
+            let mut yaml = Value::Mapping(Default::default());
+            saved.apply_proxy(&mut yaml, true, Some("198.19.80.1/20")).unwrap();
+            assert_eq!(yaml["ipv6"].as_bool(), Some(ipv6));
+            assert_eq!(yaml["dns"]["ipv6"].as_bool(), Some(ipv6 && dns_ipv6));
+        }
+    }
+
+    #[test]
     fn dns_override_only_replaces_selected_fields_and_tun_uses_same_profile() {
         let settings = NetworkSettings {
             nameserver: vec![

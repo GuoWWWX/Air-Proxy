@@ -11,6 +11,7 @@ import {
   Globe,
   Layers,
   MinusCircle,
+  Unplug,
   Search,
   Shield,
   Trash2,
@@ -42,6 +43,7 @@ import { PageHeaderIcon } from '@/shared/ui/PageHeaderIcon'
 import type { ChainProbeResult, NodeRecord, ProxyConnection, ProxyStatus, ProxyTelemetry } from '@/platform/desktop/air'
 import { hopRoleLabel } from '../chains/ChainInspector'
 import { ConnectionApp } from '@/shared/ui/ConnectionApp'
+import { air } from '@/platform/desktop/air'
 
 interface ConnectionsPageProps {
   visitKey?: number
@@ -276,8 +278,8 @@ export function ConnectionsPage({
   const nodeById = new Map(nodes.map(node => [node.id, node]))
   const draftHops = hops.map(id => nodeById.get(id))
   const draftPath = draftHops.map((node, index) => node?.name ?? tr("第 {0} 跳待选", index + 1))
-  const verified = probe && 'ip' in probe ? probe : undefined
-  const probeError = probe && 'error' in probe ? probe.error : undefined
+  const verified = probe && 'ip' in probe && probe.ip ? probe : undefined
+  const probeError = probe && 'error' in probe ? probe.error : probe && !verified ? tr('出口查询失败') : undefined
   const sourceLogs = telemetry?.connectionLogs ?? telemetry?.connections ?? []
   const records = [
     ...(probe
@@ -682,6 +684,14 @@ export function ConnectionsPage({
                           <ContextMenuContent>
                             <ContextMenuItem onClick={() => setSelectedId(row.id)}>
                               <Activity />{tr("查看连接诊断")}</ContextMenuItem>
+                            {row.rawConnection && !row.closed && telemetry && telemetry.sessionId === proxy.sessionId && (
+                              <ContextMenuItem onClick={() => {
+                                void air.disconnectConnection(telemetry.sessionId, row.id)
+                                  .catch(error => showMessage({ type: 'error', title: String(error) }))
+                              }}>
+                                <Unplug />{tr('断开此连接')}
+                              </ContextMenuItem>
+                            )}
                             {row.rawConnection && onConfigureConnection && (
                               <ContextMenuItem onClick={() => onConfigureConnection(row.rawConnection!)}>
                                 <Shield />{tr("分流策略")}</ContextMenuItem>
@@ -996,8 +1006,9 @@ export function ConnectionsPage({
                 <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" />
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <strong className="text-xs font-semibold text-success">{tr("整链出口连通正常")}</strong>
-                  <span className="mono text-xs text-muted-foreground">{tr('出口 IP {0} · 耗时 {1} ms', verified.ip, verified.latencyMs)}
-                  </span>
+                  <span className="mono text-xs text-muted-foreground">{verified.ip}</span>
+                  {verified.exitLookupMs != null && <span className="mono text-xs text-muted-foreground">{tr('出口查询耗时 {0} ms', verified.exitLookupMs)}</span>}
+                  {verified.latencyMs != null && <span className="mono text-xs text-muted-foreground">{tr('整链延迟')} {verified.latencyMs} ms</span>}
                 </div>
               </div>
             )}

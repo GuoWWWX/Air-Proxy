@@ -25,7 +25,7 @@ async fn proxy(body: &'static str) -> (u16, JoinHandle<()>) {
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut line = String::new();
-                    for request in 0..2 {
+                    for request in 0..20 {
                         line.clear();
                         if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
                             return;
@@ -48,14 +48,100 @@ async fn proxy(body: &'static str) -> (u16, JoinHandle<()>) {
                             }
                             continue;
                         }
-                        let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                        let _ = stream.write_all(response.as_bytes()).await;
-                        return;
+                        let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}", body.len());
+                        if stream.write_all(response.as_bytes()).await.is_err() { return; }
                     }
                 });
             }
         }),
     )
+}
+
+async fn tunnel(port: u16) -> BufReader<TcpStream> {
+    let mut s = BufReader::new(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap());
+    s.write_all(b"CONNECT 1.1.1.1:9091 HTTP/1.1\r\nHost: 1.1.1.1:9091\r\n\r\n").await.unwrap();
+    loop {
+        let mut line = String::new();
+        assert!(s.read_line(&mut line).await.unwrap() > 0);
+        if line == "\r\n" { return s; }
+    }
+}
+
+async fn identify(s: &mut BufReader<TcpStream>) -> Option<u8> {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(Duration::from_secs(4), async {
+        s.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n").await.ok()?;
+        loop {
+            let mut line = String::new();
+            if s.read_line(&mut line).await.ok()? == 0 { return None; }
+            if line == "\r\n" { return s.read_u8().await.ok(); }
+        }
+    }).await.expect("tunnel did not respond or close")
+}
+
+#[tokio::test]
+#[ignore = "requires AIR_TEST_MIHOMO and local loopback"]
+async fn live_tunnels_follow_switch_policy() {
+    let binary = PathBuf::from(std::env::var_os("AIR_TEST_MIHOMO").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let (a, first) = proxy("A").await;
+    let (b, second) = proxy("B").await;
+    let source = parse("fixture".into(), "Fixture".into(), &format!(
+        "proxies:\n- {{name: A, type: http, server: 127.0.0.1, port: {a}}}\n- {{name: B, type: http, server: 127.0.0.1, port: {b}}}"
+    )).unwrap();
+    let config = |i: usize, routing: &RoutingConfig| compile(Mode::Rule, routing,
+        std::slice::from_ref(&source), None, &StartTarget::Node { id: source.nodes[i].id.clone(), group_id: None }).unwrap();
+    let rules = RoutingConfig::default();
+    let mut runtime = Runtime::new(dir.path().to_owned());
+    runtime.set_system_proxy(false).unwrap();
+    runtime.start(&binary, config(0, &rules)).await.unwrap();
+    let port = runtime.subscription_proxy_port().unwrap();
+    let mut old = tunnel(port).await;
+    assert_eq!(identify(&mut old).await, Some(b'A'));
+    runtime.switch_node(config(1, &rules), true).await.unwrap();
+    assert_eq!(identify(&mut old).await, Some(b'A'), "first switch with kernel reload");
+    let mut new = tunnel(port).await;
+    assert_eq!(identify(&mut new).await, Some(b'B'));
+    runtime.switch_node(config(0, &rules), true).await.unwrap();
+    assert_eq!(identify(&mut new).await, Some(b'B'), "cached selector switch");
+    assert_eq!(identify(&mut tunnel(port).await).await, Some(b'A'));
+    runtime.select_node(config(1, &rules)).await.unwrap();
+    assert_eq!(identify(&mut old).await, None);
+    assert_eq!(identify(&mut new).await, None);
+    let mut single = tunnel(port).await;
+    assert_eq!(identify(&mut single).await, Some(b'B'));
+    let runtime = tokio::sync::Mutex::new(runtime);
+    Runtime::sample_telemetry(&runtime).await;
+    let mut runtime = runtime.into_inner();
+    let snapshot = serde_json::to_value(runtime.telemetry().unwrap()).unwrap();
+    let id = snapshot["connections"][0]["id"].as_str().unwrap();
+    assert!(runtime.disconnect("stale-session", id).await.is_err());
+    assert_eq!(identify(&mut single).await, Some(b'B'));
+    runtime.disconnect(snapshot["sessionId"].as_str().unwrap(), id).await.unwrap();
+    assert_eq!(identify(&mut single).await, None);
+    let mut live = tunnel(port).await;
+    assert_eq!(identify(&mut live).await, Some(b'B'));
+    runtime.switch_node(config(0, &rules), true).await.unwrap();
+    runtime.set_mode(Mode::Global).await.unwrap();
+    assert_eq!(identify(&mut live).await, None);
+    runtime.set_mode(Mode::Rule).await.unwrap();
+    runtime.select_node(config(1, &rules)).await.unwrap();
+    let mut blocked = tunnel(port).await;
+    assert_eq!(identify(&mut blocked).await, Some(b'B'));
+    let restricted = RoutingConfig { rules: vec![Rule {
+        resume_on_enable: None, enabled: true, matcher: Matcher::Ip, value: "1.1.1.1".into(),
+        host_matcher: None, host_value: None, target: Target::Reject,
+    }], ..rules };
+    runtime.switch_node(config(0, &restricted), true).await.unwrap();
+    assert_eq!(identify(&mut blocked).await, None);
+    assert_eq!(identify(&mut tunnel(port).await).await, None);
+    runtime.select_node(config(0, &RoutingConfig::default())).await.unwrap();
+    let mut stopping = tunnel(port).await;
+    assert_eq!(identify(&mut stopping).await, Some(b'A'));
+    runtime.stop().await.unwrap();
+    assert_eq!(identify(&mut stopping).await, None);
+    first.abort();
+    second.abort();
 }
 
 async fn relay() -> (u16, JoinHandle<()>) {
@@ -129,6 +215,7 @@ async fn switches_a_loaded_node_and_mode_without_restarting_the_kernel() {
     let mut runtime = Runtime::new(directory.path().to_owned());
     let client = reqwest::Client::builder()
         .no_proxy()
+        .pool_max_idle_per_host(0)
         .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{port}")).unwrap())
         .timeout(Duration::from_secs(5))
         .build()

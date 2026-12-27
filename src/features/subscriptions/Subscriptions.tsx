@@ -13,7 +13,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useMemo, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
+import { useMemo, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import { cn, formatDateTime, formatProtocol } from '@/shared/lib/utils'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
@@ -105,8 +105,7 @@ export function Subscriptions({
 }: Props) {
   const [showImport, setShowImport] = useState(false)
   const [dialog, setDialog] = useState<DialogState>()
-  const [refreshing, setRefreshing] = useState<string[]>([])
-  const refreshingSet = useRef(new Set<string>())
+  const { refreshing } = store
   const [hoveredTool, setHoveredTool] = useState<'refresh' | 'import' | 'source-import' | null>(null)
   const [tool, setTool] = useState<{ name: string; data: SubscriptionToolData }>()
   const pendingImports = usePendingSubscriptionImports()
@@ -164,47 +163,7 @@ export function Subscriptions({
   const groups = libraryGroups.filter(group => selected.includes(group.sourceId))
   const remote = sources.filter(source => source.details && source.details.kind !== 'file')
 
-  function refresh(items: SubscriptionSource[]) {
-    const targets = items.filter(
-      source => source.details && source.details.kind !== 'file' && !refreshingSet.current.has(source.id),
-    )
-    if (!targets.length) return
-
-    for (const source of targets) refreshingSet.current.add(source.id)
-    setRefreshing([...refreshingSet.current])
-
-    const single = items.length === 1 && targets.length === 1
-    let succeeded = 0
-    const errors: string[] = []
-
-    const jobs = targets.map(async source => {
-      try {
-        await air.refreshSubscription(source.id)
-        succeeded++
-        await store.refresh()
-        if (single) {
-          showMessage({ type: 'success', title: tr('已同步「{0}」', source.name) })
-        }
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
-        errors.push(`${source.name}：${reason}`)
-        await store.refresh().catch(() => undefined)
-        if (single) {
-          onError(`${source.name}：${reason}`)
-        }
-      } finally {
-        refreshingSet.current.delete(source.id)
-        setRefreshing([...refreshingSet.current])
-      }
-    })
-
-    if (!single) {
-      void Promise.allSettled(jobs).then(() => {
-        if (errors.length) onError(errors.join('；'))
-        else if (succeeded) showMessage({ type: 'success', title: tr('全部订阅已同步') })
-      })
-    }
-  }
+  const refresh = (items: SubscriptionSource[]) => store.syncSubscriptions(items, onError)
 
   async function editSource(source: SubscriptionSource) {
     try {

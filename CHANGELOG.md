@@ -1,6 +1,17 @@
 # 更新日志 / Changelog
 
-本文档遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，并采用[语义化版本](https://semver.org/lang/zh-CN/)控制版本号。详细发行说明请见 [`docs/版本发布/`](./docs/版本发布/1.1.8.md) 与 [GitHub Releases](https://github.com/GuoWWWX/Air-Proxy/releases)。
+本文档遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，并采用[语义化版本](https://semver.org/lang/zh-CN/)控制版本号。详细发行说明请见 [`docs/版本发布/`](./docs/版本发布/1.1.12.md) 与 [GitHub Releases](https://github.com/GuoWWWX/Air-Proxy/releases)。
+
+## [1.1.12] - 2026-12-28
+
+- Windows 仪表盘支持自定义监测网站、查看最近 16 次检测结果和多份订阅的流量用量。
+- 链路面板将启停和保存移至顶部，分开显示单跳延迟、整链延迟和出口 IP 查询耗时。修复开启 TUN 时部分链路探测失败的问题。
+- 可对比最多 4 个节点的 HTTPS 稳定性，分别控制前后台自动测速，并在兼容的单节点切换中保留已有连接。
+
+## [1.1.9] - 2026-11-29
+
+- Windows 和 Android 修复规则模式下 UDP 意外直连的问题。
+- Android 使用默认节点 DNS 设置时优先采用所选订阅的节点 DNS。
 
 ## [1.1.8] - 2026-11-29
 

@@ -70,6 +70,8 @@ pub struct NodeOverride {
 pub struct Stats {
     pub status: Option<String>,
     pub latest_ms: Option<u64>,
+    pub measured_at: Option<u64>,
+    pub jitter_ms: Option<u64>,
     pub average_ms: Option<u64>,
     pub success: u64,
     pub total: u64,
@@ -538,6 +540,9 @@ impl Store {
 struct Accumulator {
     stats: Stats,
     sum: u64,
+    last_latency: Option<u64>,
+    variation: u64,
+    pairs: u64,
     run: Option<(u64, u64)>,
 }
 
@@ -547,10 +552,18 @@ impl Accumulator {
         if self.stats.total == 0 {
             self.stats.status = Some(status);
             self.stats.latest_ms = latency;
+            self.stats.measured_at = Some(time);
             if latency.is_some() && now.saturating_sub(time) <= MAX_GAP_MS {
                 self.run = Some((time, time));
             }
         }
+        // Mean absolute change between successive successful tests. Failures break a pair.
+        if let (Some(previous), Some(ms)) = (self.last_latency, latency) {
+            self.variation += previous.abs_diff(ms);
+            self.pairs += 1;
+            self.stats.jitter_ms = Some(self.variation / self.pairs);
+        }
+        self.last_latency = latency;
         self.stats.total += 1;
         if let Some(ms) = latency {
             self.stats.success += 1;

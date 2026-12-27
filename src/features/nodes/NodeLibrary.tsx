@@ -68,6 +68,7 @@ import { PageHeaderIcon } from '@/shared/ui/PageHeaderIcon'
 import { hopRoleLabel } from '../chains/ChainInspector'
 import { CustomGroupDialog, type GroupDialogState } from './CustomGroupDialog'
 import { NodeLatencyButton } from '@/shared/ui/NodeLatencyButton'
+import { StabilityDialog } from './StabilityDialog'
 import { isCustomSource, nodeDragType, NodeSourceTree, type NodeScope } from './NodeSourceTree'
 import { NodeTreePanel } from './NodeTreePanel'
 import type { Nodes } from './useNodes'
@@ -243,6 +244,7 @@ export function NodeLibrary({
       : 'default'
   })
   const [selecting, setSelecting] = useState(false)
+  const [compare, setCompare] = useState<NodeRecord[]>([])
   const [requestedPage, setPage] = useState(1)
 
   useEffect(() => {
@@ -1257,6 +1259,12 @@ export function NodeLibrary({
                       <span className="text-xs font-medium text-muted-foreground">{tr("全选")}</span>
                     </AirCheckbox>
                     <Badge variant="accent" className="mono">{tr('已选 {0}', activeSelected.length)}</Badge>
+                    <Button type="button" variant="outline" size="sm"
+                      title={tr('选择 1 至 4 个节点')}
+                      disabled={!store.kernelPath || activeSelected.length > 4 || Boolean(store.batchProgress)
+                        || !store.library.nodes.some(n => !n.subscriptionNotice && selectedIds.has(n.id))}
+                      onClick={() => setCompare(store.library.nodes.filter(n => activeSelected.includes(n.id) && !n.subscriptionNotice))}
+                    >{tr('稳定性对比')}</Button>
                     <Button
                       type="button"
                       variant="subtle"
@@ -1895,6 +1903,7 @@ export function NodeLibrary({
         </AnimatePresence>
       </div>
 
+      {compare.length > 0 && <StabilityDialog nodes={compare} kernelPath={store.kernelPath} onClose={() => setCompare([])} />}
       <CustomGroupDialog
         state={groupDialog}
         groups={store.customGroups}

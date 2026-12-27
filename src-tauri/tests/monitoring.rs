@@ -85,6 +85,26 @@ fn probe_schedule_reuses_fresh_samples_and_refreshes_stale_or_edited_nodes() {
     assert!(next <= Duration::from_secs(240) && next > Duration::from_secs(230));
 }
 
+#[test]
+fn cached_sample_time_and_variation_survive_restart_without_bridging_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("air.sqlite3");
+    drop(Store::open(&path).unwrap());
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    let db = rusqlite::Connection::open(&path).unwrap();
+    for (age, delay) in [(4, Some(500)), (3, None), (2, Some(100)), (1, Some(140)), (0, Some(120))] {
+        db.execute("INSERT INTO probe_samples VALUES ('id','rev',?1,?2,?3)",
+            rusqlite::params![now - age, if delay.is_some() { "available" } else { "timeout" }, delay]).unwrap();
+    }
+    drop(db);
+    let store = Store::open(&path).unwrap();
+    let stats = store.stats([("id", "rev")]).unwrap();
+    let node = &stats["id"];
+    assert_eq!(node.measured_at, Some(now as u64));
+    assert_eq!(node.jitter_ms, Some(30));
+    assert_eq!((node.latest_ms, node.success, node.total), (Some(120), 4, 5));
+}
+
 #[derive(Default)]
 struct Active {
     current: AtomicUsize,

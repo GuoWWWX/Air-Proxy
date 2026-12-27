@@ -63,13 +63,15 @@ export interface NodeRecord {
   manuallyAdded?: boolean
   status: 'available' | 'timeout' | 'unreachable' | null
   latestMs: number | null
+  measuredAt?: number | null
+  jitterMs?: number | null
   averageMs: number | null
   availability: number | null
   continuousMs: number | null
 }
 
 export type NodeMetrics = Pick<NodeRecord,
-  'id' | 'probeRevision' | 'status' | 'latestMs' | 'averageMs' | 'availability' | 'continuousMs'>
+  'id' | 'probeRevision' | 'status' | 'latestMs' | 'measuredAt' | 'jitterMs' | 'averageMs' | 'availability' | 'continuousMs'>
 
 export interface Library {
   nodes: NodeRecord[]
@@ -122,8 +124,10 @@ export interface Progress {
 }
 
 export interface ExitVerification {
-  ip: string
-  latencyMs: number
+  ip: string | null
+  exitLookupMs: number | null
+  latencyMs: number | null
+  timedOut: boolean
 }
 
 export interface ProxyExit {
@@ -135,14 +139,12 @@ export interface ProxyExit {
   quality?: 'noEvidence' | 'lowRisk' | 'mediumRisk' | 'highRisk'
 }
 
-export interface ProxyConnectivity {
-  youtube: number | null
-  google: number | null
-  github: number | null
-  chatgpt: number | null
-  wikipedia: number | null
-  cloudflare: number | null
-  bing: number | null
+export interface WebsiteSample {
+  firstMs: number | null
+  reusedMs: number[]
+  status: number | null
+  timedOut: boolean
+  failed: boolean
 }
 
 export type ChainProbeResult = ExitVerification | { error: string }
@@ -157,6 +159,13 @@ export interface ProxyStatus extends ProxyPowerState {
 }
 
 export type ProxyHop = Pick<NodeRecord, 'id' | 'name' | 'protocol' | 'source'>
+
+export interface StabilitySample {
+  ms: number | null
+  reused: boolean | null
+  status: number | null
+  timeout: boolean
+}
 
 export interface ProxyConnection {
   id: string
@@ -208,7 +217,7 @@ export type ProxyModeAction =
 export type ProxyAction =
   | { action: 'start'; kernelPath: string; target: ProxyTarget; switchRunning?: boolean }
   | { action: 'selectGroup'; id: string }
-  | { action: 'selectNode'; id: string; groupId?: string }
+  | { action: 'selectNode'; id: string; groupId?: string; smooth?: boolean }
   | { action: 'stop' }
   | ProxyModeAction
 
@@ -319,21 +328,24 @@ const tauriAir = {
   proxyStatus: () => invoke<ProxyStatus>('proxy_status'),
   installTunService: () => invoke<ProxyStatus>('install_tun_service'),
   proxyExit: (sessionId: string) => invoke<ProxyExit>('proxy_exit', { sessionId }),
-  proxyConnectivity: (sessionId: string) => invoke<ProxyConnectivity>('proxy_connectivity', { sessionId }),
-  openServiceLink: (service: keyof ProxyConnectivity) => invoke<void>('open_service_link', { service }),
+  proxyConnectivity: (sessionId: string, address: string) => invoke<WebsiteSample>('proxy_connectivity', { sessionId, address }),
+  openServiceLink: (address: string) => invoke<void>('open_service_link', { address }),
   proxyTelemetry: (cursor?: TelemetryCursor) => invoke<ProxyTelemetry | null>('proxy_telemetry', { cursor }),
   resolveApplications: (queries: string[]) =>
     invoke<ResolvedAppIdentity[]>('resolve_applications', { queries }),
   proxyControl: (request: ProxyAction) => invoke<ProxyStatus>('proxy_control', { request }),
   clearConnectionLogs: () => invoke<void>('clear_connection_logs'),
+  disconnectConnection: (sessionId: string, id: string) => invoke<void>('disconnect_connection', { sessionId, id }),
+  testStability: (kernelPath: string, id: string) => invoke<StabilitySample[]>('test_stability', { kernelPath, id }),
+  cancelStability: () => invoke<void>('cancel_stability'),
   closeMatchingConnections: (processName?: string, host?: string) =>
     invoke<void>('close_matching_connections', { processName: processName ?? null, host: host ?? null }),
   batch: (kernelPath: string, ids: string[], highSpeed = false) => invoke<void>('batch_probe', { kernelPath, ids, highSpeed }),
   cancelBatch: () => invoke<void>('cancel_batch_probe'),
   probe: (kernelPath: string, id: string) => invoke<unknown>('probe_node', { kernelPath, id }),
   nodeMetrics: (ids: string[]) => invoke<NodeMetrics[]>('node_metrics', { ids }),
-  background: (kernelPath: string, enabled: boolean) =>
-    invoke<void>('set_background', { kernelPath, enabled }),
+  background: (kernelPath: string, enabled: boolean, visible: boolean) =>
+    invoke<void>('set_background', { kernelPath, enabled, visible }),
   status: () => invoke<Progress>('monitor_status'),
   routingPath: () => invoke<string>('routing_path'),
   openConfigFolder: () => invoke<void>('open_config_folder'),

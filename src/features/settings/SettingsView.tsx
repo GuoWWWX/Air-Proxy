@@ -20,7 +20,8 @@ import {
   Waypoints,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { lazy, Suspense, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { lazy, Suspense, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { preferences } from '@/shared/lib/preferences'
 
 let savedOverviewScrollTop = 0
 import { cn } from '@/shared/lib/utils'
@@ -191,6 +192,7 @@ export function SettingsView({
   onKernelDraft: (value: string) => void
 }) {
   const currentThemeLabel = themeOptions.find(item => item.id === theme)?.label
+  const [smooth, setSmooth] = useState(() => preferences.getItem('air.smoothSwitch') === '1')
   const nodes = store.library.nodes
   const sampleCounts = { available: 0, timeout: 0, unreachable: 0 }
   if (settingsPage === 'monitoring') {
@@ -254,6 +256,18 @@ export function SettingsView({
                 <Separator />
                 <SettingRow icon={<Plug />} title={tr("代理接入")} description={tr("本地端口、局域网共享、IPv6 与系统代理绕过")} onClick={() => onOpenSettings('inbound')} />
                 <Separator />
+                <label className="flex w-full cursor-pointer items-center gap-3 px-4 py-3.5">
+                  <span className="grid size-8.5 shrink-0 place-items-center rounded-[8px] border border-border-subtle bg-muted/70 text-muted-foreground"><Waypoints size={16} /></span>
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <strong className="text-sm font-semibold">{tr('平滑切换节点')}</strong>
+                    <small className="text-xs text-muted-foreground">{tr('仅兼容的单节点切换生效。已有连接保留原出口，新连接使用新节点。关闭后下次切换将断开旧代理连接。')}</small>
+                  </span>
+                  <Switch aria-label={tr('平滑切换节点')} checked={smooth} onCheckedChange={value => {
+                    preferences.setItem('air.smoothSwitch', value ? '1' : '0')
+                    setSmooth(value)
+                  }} />
+                </label>
+                <Separator />
                 <SettingRow
                   icon={<Waypoints />}
                   title={tr("分流规则")}
@@ -283,10 +297,10 @@ export function SettingsView({
                 <SettingRow
                   icon={<Activity />}
                   title={tr("后台监测")}
-                  description={tr("窗口收起后自动刷新节点可用率与延迟")}
+                  description={tr("设置窗口打开和收起时的自动测速")}
                   trailing={
-                    <Badge variant={store.background ? 'accent' : 'default'}>
-                      {store.background ? tr('已开启') : tr('已关闭')}
+                    <Badge variant={store.background || store.autoVisible ? 'accent' : 'default'}>
+                      {store.background || store.autoVisible ? tr('已开启') : tr('已关闭')}
                     </Badge>
                   }
                   onClick={() => onOpenSettings('monitoring')}
@@ -432,10 +446,18 @@ export function SettingsView({
               <Card className="gap-4 p-5">
                 <label className="flex cursor-pointer items-center justify-between gap-4">
                   <div className="flex flex-col gap-1">
+                    <strong className="text-sm font-semibold text-foreground">{tr("窗口打开时自动测速")}</strong>
+                    <span className="text-xs text-muted-foreground">{tr('按下方间隔补测缺失或过期的结果，手动测速优先。')}</span>
+                  </div>
+                  <Switch aria-label={tr("窗口打开时自动测速")} checked={store.autoVisible}
+                    disabled={!store.kernelPath} onCheckedChange={store.toggleAutoVisible} />
+                </label>
+                <label className="flex cursor-pointer items-center justify-between gap-4">
+                  <div className="flex flex-col gap-1">
                     <strong className="text-sm font-semibold text-foreground">{tr("后台定时测速")}</strong>
                     <span className="text-xs text-muted-foreground">
                       {store.kernelPath
-                        ? tr('窗口最小化或隐藏到托盘时更新测速结果，打开窗口时显示已保存的结果。')
+                        ? tr('窗口最小化或隐藏到托盘时定时测速。')
                         : tr('请先在「诊断内核」配置 Mihomo 路径后再开启后台监测。')}
                     </span>
                   </div>

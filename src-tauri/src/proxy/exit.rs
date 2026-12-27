@@ -1,53 +1,28 @@
 use crate::AirResult;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, net::IpAddr, time::Duration};
+use std::{net::IpAddr, time::Duration};
 
-pub type Connectivity = BTreeMap<ConnectivityService, Option<u64>>;
-
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "lowercase")]
-pub enum ConnectivityService {
-    Google,
-    Github,
-    Youtube,
-    Chatgpt,
-    Wikipedia,
-    Cloudflare,
-    Bing,
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebsiteSample {
+    first_ms: Option<u64>,
+    reused_ms: Vec<u64>,
+    status: Option<u16>,
+    timed_out: bool,
+    failed: bool,
 }
 
-impl ConnectivityService {
-    const ALL: [Self; 7] = [
-        Self::Google,
-        Self::Github,
-        Self::Youtube,
-        Self::Chatgpt,
-        Self::Wikipedia,
-        Self::Cloudflare,
-        Self::Bing,
-    ];
-
-    pub fn homepage(self) -> &'static str {
-        match self {
-            Self::Google => "https://www.google.com/",
-            Self::Github => "https://github.com/",
-            Self::Youtube => "https://www.youtube.com/",
-            Self::Chatgpt => "https://chatgpt.com/",
-            Self::Wikipedia => "https://en.wikipedia.org/",
-            Self::Cloudflare => "https://www.cloudflare.com/",
-            Self::Bing => "https://www.bing.com/",
-        }
+pub fn website_url(input: &str) -> AirResult<reqwest::Url> {
+    let invalid = "请填写不含账号密码的 HTTP 或 HTTPS 网站地址";
+    let mut url = reqwest::Url::parse(input).map_err(|_| invalid)?;
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none()
+        || !url.username().is_empty() || url.password().is_some() || input.len() > 2048
+    {
+        return Err(invalid.into());
     }
-
-    async fn probe(self, client: &Client) -> (Self, Option<u64>) {
-        let (path, expected) = match self {
-            Self::Google => ("generate_204", 204),
-            _ => ("robots.txt", 200),
-        };
-        let url = format!("{}{path}", self.homepage());
-        (self, response_latency(client, &url, expected).await)
-    }
+    url.set_fragment(None);
+    Ok(url)
 }
 
 #[derive(Serialize)]
@@ -154,25 +129,85 @@ pub async fn lookup(port: u16) -> AirResult<Exit> {
     })
 }
 
-pub async fn connectivity(port: u16) -> AirResult<Connectivity> {
-    let proxy =
-        reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).map_err(|_| "无法配置连通检测")?;
+pub async fn connectivity(port: u16, address: &str) -> AirResult<WebsiteSample> {
+    let url = website_url(address)?;
+    let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).map_err(|_| "无法配置连通检测")?;
     let client = Client::builder()
         .no_proxy()
         .proxy(proxy)
+        .http1_only()
+        .retry(reqwest::retry::never())
         .user_agent(concat!("Air-Proxy/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(6))
         .build()
         .map_err(|_| "无法初始化连通检测")?;
-    let probes = ConnectivityService::ALL.map(|service| service.probe(&client));
-    Ok(futures_util::future::join_all(probes).await.into_iter().collect())
+    Ok(measure_website(&client, url).await)
 }
 
-async fn response_latency(client: &Client, url: &str, expected: u16) -> Option<u64> {
-    let start = std::time::Instant::now();
-    let response = client.get(url).send().await.ok()?;
-    (response.status().as_u16() == expected).then(|| start.elapsed().as_millis() as u64)
+async fn measure_website(client: &Client, url: reqwest::Url) -> WebsiteSample {
+    use hyper_util::client::legacy::connect::HttpInfo;
+    let mut sample = WebsiteSample {
+        first_ms: None, reused_ms: Vec::new(), status: None, timed_out: false, failed: false,
+    };
+    // Keep the built-in lightweight GET probes. Use HEAD on user pages to avoid downloading a site.
+    let mut head = !matches!(url.path(), "/generate_204" | "/robots.txt");
+    let mut original_socket = None;
+    for _ in 0..4 {
+        let start = std::time::Instant::now();
+        let request = if head { client.head(url.clone()) } else { client.get(url.clone()) };
+        let response = request.send().await;
+        let elapsed = start.elapsed().as_millis() as u64;
+        let mut response = match response {
+            Ok(r) => r,
+            Err(e) => {
+                sample.timed_out = e.is_timeout();
+                sample.failed = true;
+                break;
+            }
+        };
+        let status = response.status();
+        if head && matches!(status.as_u16(), 405 | 501) {
+            head = false;
+            continue;
+        }
+        sample.status = Some(status.as_u16());
+        let ok = match url.path() {
+            "/generate_204" => status.as_u16() == 204,
+            "/robots.txt" => status.as_u16() == 200,
+            _ => status.is_success() || status.is_redirection(),
+        };
+        if !ok {
+            sample.failed = true;
+            break;
+        }
+        let socket = response.extensions().get::<HttpInfo>().map(HttpInfo::local_addr);
+        if sample.first_ms.is_none() {
+            sample.first_ms = Some(elapsed);
+            original_socket = socket;
+        } else if socket.is_some() && socket == original_socket {
+            sample.reused_ms.push(elapsed);
+        } else {
+            break;
+        }
+        if socket.is_none() || response.headers().get("connection")
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"close")) {
+            break;
+        }
+        // Consume only small bodies to enable keep-alive.
+        let mut size = 0;
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    size += chunk.len();
+                    if size > 65536 { return sample; }
+                }
+                Ok(None) => break,
+                Err(_) => return sample,
+            }
+        }
+    }
+    sample
 }
 
 pub(crate) async fn observed_ip(client: &Client) -> AirResult<IpAddr> {
@@ -269,6 +304,34 @@ mod tests {
         assert_eq!(exit.kind, None);
     }
 
+    #[test]
+    fn website_addresses_are_safe_to_open() {
+        for bad in ["ftp://example.com", "file:///C:/test", "javascript:alert(1)", "https://user:pw@example.com", ""] {
+            assert!(website_url(bad).is_err());
+        }
+        assert_eq!(website_url("https://example.com/test#section").unwrap().as_str(), "https://example.com/test");
+    }
+
+    #[tokio::test]
+    async fn website_probe_distinguishes_reuse_from_a_new_socket() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = website_url(&format!("http://{}/generate_204", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            for _ in 0..4 {
+                let mut buf = [0; 2048];
+                assert!(stream.read(&mut buf).await.unwrap() > 0);
+                stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.unwrap();
+            }
+        });
+        let client = Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+        let result = measure_website(&client, url).await;
+        assert!(!result.failed && result.first_ms.is_some());
+        assert_eq!(result.reused_ms.len(), 3);
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn probes_connectivity_status_over_http() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -293,8 +356,10 @@ mod tests {
         let client = Client::builder().no_proxy().build().unwrap();
         let url = format!("http://{addr}/probe");
 
-        assert!(response_latency(&client, &url, 204).await.is_some());
-        assert!(response_latency(&client, &url, 204).await.is_none());
+        let first = measure_website(&client, website_url(&url).unwrap()).await;
+        assert!(first.first_ms.is_some() && first.reused_ms.is_empty() && !first.failed);
+        let failed = measure_website(&client, website_url(&url).unwrap()).await;
+        assert!(failed.failed && failed.status == Some(503));
 
         server.await.unwrap();
     }

@@ -628,7 +628,7 @@ fn main() {
                 }
             });
             tauri::async_runtime::spawn(state.clone().update_subscriptions(app.handle().clone()));
-            tauri::async_runtime::spawn(state.background_loop());
+            tauri::async_runtime::spawn(state.background_loop(app.handle().clone()));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -729,11 +729,14 @@ fn main() {
             commands::proxy_telemetry,
             commands::resolve_applications,
             commands::proxy_control,
+            commands::disconnect_connection,
             commands::clear_connection_logs,
             commands::close_matching_connections,
             commands::batch_probe,
             commands::cancel_batch_probe,
             commands::probe_node,
+            commands::test_stability,
+            commands::cancel_stability,
             commands::node_metrics,
             commands::set_background,
             commands::monitor_status,

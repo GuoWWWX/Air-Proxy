@@ -1,5 +1,4 @@
 import { formatLocale, tr } from '@/shared/i18n/messages'
-import { isTauri } from '@tauri-apps/api/core'
 import {
   Activity,
   ArrowDown,
@@ -9,16 +8,13 @@ import {
   CloudDownload,
   Copy,
   Globe,
-  Layers,
   Network,
   Plug,
-  RefreshCw,
   Route,
-  Waypoints,
 } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useMemo, useState } from 'react'
-import { cn, formatBytes, formatDateTime, formatProtocol, formatRate } from '@/shared/lib/utils'
+import { cn, formatBytes, formatProtocol, formatRate } from '@/shared/lib/utils'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/shared/ui/card'
@@ -36,10 +32,12 @@ import { idleHeights, TrafficBars, trafficHeights } from '@/shared/ui/TrafficBar
 import type { ExitVerification, ProxyConnection, ProxyModeAction, ProxyHop, ProxyStatus } from '@/platform/desktop/air'
 import type { Nodes } from '../nodes/useNodes'
 import { ConnectionApp } from '@/shared/ui/ConnectionApp'
-import type { ConnectivityLookup, ExitLookup, TelemetryHistory } from '../proxy/useProxy'
+import type { ExitLookup, TelemetryHistory } from '../proxy/useProxy'
 import { captureModeLabel, proxyModes } from '@/shared/proxy/modes'
 import { TunServiceButton } from '../proxy/TunServiceButton'
+import type { WebsiteMonitor } from './useWebsiteMonitor'
 import { ServiceConnectivityCard } from './ServiceConnectivityCard'
+import { SubscriptionCard, subscriptionQuotaState } from './SubscriptionCard'
 
 const exitKinds = {
   datacenter: { get label() { return tr('机房') }, variant: 'accent' },
@@ -115,7 +113,7 @@ function ExitSummary({ exit, verification, checking, failed, copied, onCopy, onR
               {quality.label}
             </Badge>
           )}
-          {verification && !onRefresh && <Badge variant="success" className="mono">{verification.latencyMs} ms</Badge>}
+          {verification?.latencyMs != null && !onRefresh && <Badge variant="success" className="mono">{verification.latencyMs} ms</Badge>}
         </>
       ) : (
         <p className="truncate text-xs text-secondary-foreground">{tr("出口 IP · ")}{checking ? tr('正在检测…') : failed ? tr('暂时无法检测') : tr('启动后检测')}
@@ -125,45 +123,12 @@ function ExitSummary({ exit, verification, checking, failed, copied, onCopy, onR
   )
 }
 
-function subscriptionQuotaState(
-  source?: {
-    details?: {
-      usage?: { upload: number; download: number; total: number; expire: number | null } | null
-    } | null
-  },
-) {
-  const usage = source?.details?.usage
-  if (!usage) return undefined
-  const used = usage.upload + usage.download
-  const hasTotal = usage.total > 0
-  const remaining = hasTotal ? Math.max(0, usage.total - used) : 0
-  const expiresAt = usage.expire && usage.expire > 0 ? new Date(usage.expire * 1000) : undefined
-  const validExpiry = expiresAt && Number.isFinite(expiresAt.getTime()) ? expiresAt : undefined
-  const expired = Boolean(validExpiry && validExpiry.getTime() <= Date.now())
-  const exhausted = hasTotal && used >= usage.total
-  const low =
-    (hasTotal && !exhausted && remaining / usage.total <= 0.15) ||
-    Boolean(validExpiry && !expired && validExpiry.getTime() - Date.now() <= 3 * 86_400_000)
-  const expiryLabel = validExpiry ? tr('{0} 到期', formatDateTime(validExpiry)) : undefined
-  if (!hasTotal && !validExpiry && used <= 0) return undefined
-  return {
-    used,
-    total: usage.total,
-    remaining,
-    hasTotal,
-    expired,
-    exhausted,
-    low,
-    expiryLabel,
-  }
-}
-
 export function Dashboard({
   visitKey,
   store,
   proxy,
   exitLookup,
-  connectivityLookup,
+  websites,
   telemetry,
   preferredNode,
   outboundGroupName,
@@ -176,7 +141,6 @@ export function Dashboard({
   onConfigureConnection,
   onRouting,
   onNodes,
-  onOpenGroup,
   pending,
   onToggle,
   onControl,
@@ -186,8 +150,8 @@ export function Dashboard({
   visitKey?: number
   store: Nodes
   proxy: ProxyStatus
+  websites: WebsiteMonitor
   exitLookup: ExitLookup
-  connectivityLookup: ConnectivityLookup
   telemetry?: TelemetryHistory
   preferredNode?: ProxyHop
   outboundGroupName?: string
@@ -200,14 +164,13 @@ export function Dashboard({
   onConfigureConnection: (connection: ProxyConnection) => void
   onRouting: () => void
   onNodes: () => void
-  onOpenGroup?: (sourceId: string, name: string) => void
   pending: 'start' | 'stop' | undefined
   onToggle: () => void
   onControl: (action: ProxyModeAction) => void
   onTunSetup: () => void
   onError: (error: unknown) => void
 }) {
-  const { sources, nodes, groups } = store.library
+  const { sources, nodes } = store.library
   const nodeById = useMemo(() => new Map(nodes.map(node => [node.id, node])), [nodes])
   const draftHops = hops.map(id => nodeById.get(id))
   const runningHops = proxy.mode === 'direct' ? [] : proxy.outbound?.hops ?? []
@@ -238,22 +201,6 @@ export function Dashboard({
         : tr('前置节点 → 出口（至少 2 跳）')
   const subscriptionSources = sources.filter(
     source => source.id !== 'custom' && source.details?.kind !== 'custom',
-  )
-  const realNodes = nodes.filter(node => !node.subscriptionNotice)
-  const availableNodes = realNodes.filter(node => node.status === 'available')
-  const measuredMs = availableNodes.map(node => node.latestMs).filter((ms): ms is number => ms !== null)
-  const averagePoolMs = measuredMs.length
-    ? Math.round(measuredMs.reduce((sum, ms) => sum + ms, 0) / measuredMs.length)
-    : null
-  const activeNodeRecord = singleNode ? nodeById.get(singleNode.id) : undefined
-  const quotaSource = selectedQuota
-    ? selectedSource
-    : subscriptionSources.find(source => Boolean(subscriptionQuotaState(source)))
-  const quotaState = quotaSource ? subscriptionQuotaState(quotaSource) : undefined
-  const errorSource = subscriptionSources.find(source => Boolean(source.details?.refreshError))
-  const latestUpdatedAt = subscriptionSources.reduce(
-    (latest, source) => Math.max(latest, source.details?.updatedAt ?? 0),
-    0,
   )
   const [copiedKey, setCopiedKey] = useState<'ip' | 'proxy' | null>(null)
 
@@ -301,58 +248,6 @@ export function Dashboard({
     },
     { proxyConnectionCount: 0, directConnectionCount: 0, rejectConnectionCount: 0 },
   )
-  const nodeHealthState = (() => {
-    const progressSub = store.progress?.running
-      ? tr('正在测速 {0}/{1}', store.progress.completed, store.progress.total)
-      : null
-    if (activeNodeRecord) {
-      if (activeNodeRecord.status === 'available' && activeNodeRecord.latestMs !== null) {
-        const dot = activeNodeRecord.latestMs <= 500
-          ? 'bg-success'
-          : activeNodeRecord.latestMs < 1000
-            ? 'bg-warning'
-            : 'bg-destructive'
-        const parts = [
-          activeNodeRecord.availability !== null
-            ? tr('可用率 {0}%', Math.round(activeNodeRecord.availability * 100))
-            : null,
-          realNodes.length ? tr('可用 {0}/{1}', availableNodes.length, realNodes.length) : null,
-        ].filter(Boolean)
-        return {
-          dot,
-          value: `${activeNodeRecord.latestMs} ms`,
-          sub: progressSub ?? (parts.join(' · ') || tr('前往节点库测速')),
-          tone: 'text-foreground mono',
-        }
-      }
-      if (activeNodeRecord.status === 'timeout') {
-        return {
-          dot: 'bg-warning',
-          value: tr('测速超时'),
-          sub: progressSub ?? (realNodes.length ? tr('可用 {0}/{1}', availableNodes.length, realNodes.length) : tr('前往节点库测速')),
-          tone: 'text-warning',
-        }
-      }
-      if (activeNodeRecord.status === 'unreachable') {
-        return {
-          dot: 'bg-destructive',
-          value: tr('不可达'),
-          sub: progressSub ?? (realNodes.length ? tr('可用 {0}/{1}', availableNodes.length, realNodes.length) : tr('前往节点库测速')),
-          tone: 'text-destructive',
-        }
-      }
-    }
-    return {
-      dot: store.progress?.running ? 'bg-primary motion-safe:animate-pulse' : availableNodes.length ? 'bg-success' : 'bg-icon-muted',
-      value: !realNodes.length
-        ? tr('暂无节点')
-        : (availableNodes.length || store.progress?.running)
-          ? tr('{0} / {1} 可用', availableNodes.length, realNodes.length)
-          : tr('待测速'),
-      sub: progressSub ?? (averagePoolMs !== null ? tr('平均延迟 {0} ms', averagePoolMs) : tr('前往节点库测速')),
-      tone: 'text-foreground',
-    }
-  })()
   const networkModes = [
     {
       id: 'systemProxy' as const,
@@ -592,123 +487,7 @@ export function Dashboard({
         ))}
       </div>
 
-      <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
-        <ServiceConnectivityCard {...connectivityLookup} />
-
-        <Card className="gap-2 p-3.5">
-          <CardHeader className="min-h-7">
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <Activity className="size-3.5 text-muted-foreground" />{tr("节点健康")}</span>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={tr("前往节点库")}
-              onClick={onNodes}
-            >
-              <ChevronRight />
-            </Button>
-          </CardHeader>
-          <div className="flex items-center gap-2">
-            <span className={cn('size-2 shrink-0 rounded-full', nodeHealthState.dot)} />
-            <strong className={cn('truncate text-[15px] font-semibold', nodeHealthState.tone)}>
-              {nodeHealthState.value}
-            </strong>
-          </div>
-          <small className="truncate text-[12px] text-muted-foreground">
-            {nodeHealthState.sub}
-          </small>
-        </Card>
-
-        <Card className="gap-2 p-3.5">
-          <CardHeader className="min-h-7">
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <CloudDownload className="size-3.5 text-muted-foreground" />{tr("套餐余量")}</span>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={tr("管理订阅")}
-              onClick={onSubscriptions}
-            >
-              <ChevronRight />
-            </Button>
-          </CardHeader>
-          <strong
-            className={cn(
-              'truncate text-[15px] font-semibold',
-              quotaState?.expired || quotaState?.exhausted
-                ? 'text-destructive'
-                : quotaState?.low || (!quotaState && errorSource)
-                  ? 'text-warning'
-                  : 'text-foreground',
-            )}
-            title={quotaSource?.name ?? errorSource?.name}
-          >
-            {quotaState
-              ? quotaState.exhausted
-                ? tr('流量用尽')
-                : quotaState.expired
-                  ? tr('套餐已到期')
-                  : quotaState.hasTotal
-                    ? tr('剩余 {0}', formatBytes(quotaState.remaining))
-                    : quotaState.expiryLabel
-                      ? quotaState.expiryLabel
-                      : tr('已用 {0}', formatBytes(quotaState.used))
-              : errorSource
-                ? tr('同步异常')
-                : subscriptionSources.length
-                  ? tr('{0} 个订阅正常', subscriptionSources.length)
-                  : tr('暂无订阅')}
-          </strong>
-          <small className="truncate text-[12px] text-muted-foreground">
-            {quotaSource && quotaState
-              ? [
-                  quotaSource.name,
-                  quotaState.hasTotal ? tr('共 {0}', formatBytes(quotaState.total)) : null,
-                  quotaState.hasTotal ? quotaState.expiryLabel : null,
-                ].filter(Boolean).join(' · ')
-              : errorSource
-                ? errorSource.name
-                : latestUpdatedAt > 0
-                  ? tr('最近同步 {0}', formatDateTime(new Date(latestUpdatedAt)))
-                  : tr('导入订阅查看节点')}
-          </small>
-        </Card>
-
-        <Card className="gap-2 p-3.5">
-          <CardHeader className="min-h-7">
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <Waypoints className="size-3.5 text-muted-foreground" />{tr("实时分流")}</span>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={tr("配置分流规则")}
-              onClick={onRouting}
-            >
-              <ChevronRight />
-            </Button>
-          </CardHeader>
-          <strong className="truncate text-[15px] font-semibold text-foreground">
-            {proxy.running && liveConnections.length > 0
-              ? tr('{0} 代理 · {1} 直连', proxyConnectionCount, directConnectionCount)
-              : proxy.running
-                ? proxy.mode === 'global'
-                  ? tr('全局代理')
-                  : proxy.mode === 'direct'
-                    ? tr('全直连')
-                    : tr('等待流量')
-                : tr('分流待命')}
-          </strong>
-          <small className="truncate text-[12px] text-muted-foreground">
-            {proxy.running && rejectConnectionCount > 0
-              ? tr('已拦截 {0} 条请求 · 点击设置规则', rejectConnectionCount)
-              : proxy.running
-                ? tr('{0} · 点击配置分流规则', proxyModes.find(item => item.value === proxy.mode)?.label ?? tr('规则'))
-                : tr('点击查看或编辑分流规则')}
-          </small>
-        </Card>
-      </div>
-
-      <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(16rem,1fr)_auto] gap-3 lg:grid-cols-[minmax(0,2.1fr)_minmax(0,1fr)] lg:grid-rows-[minmax(16rem,1fr)]">
+      <div className="grid min-h-[40rem] flex-1 grid-rows-[16rem_minmax(24rem,1fr)] gap-3 lg:min-h-[25.75rem] lg:grid-cols-[minmax(0,1.9fr)_minmax(21rem,1fr)] lg:grid-rows-[minmax(0,1fr)]">
         <Card className="min-h-0 min-w-0 gap-3 p-4">
           <CardHeader className="shrink-0">
             <div className="flex items-center gap-2">
@@ -717,6 +496,11 @@ export function Dashboard({
               <Badge variant="accent" className="mono">
                 {liveConnections.length}
               </Badge>
+              <button type="button" onClick={onRouting} title={tr("配置分流规则")}
+                className="cursor-pointer truncate text-xs text-muted-foreground hover:text-primary">
+                {tr('{0} 代理 · {1} 直连', proxyConnectionCount, directConnectionCount)}
+                {rejectConnectionCount > 0 && tr(' · 拦截 {0}', rejectConnectionCount)}
+              </button>
             </div>
             <Button variant="secondary" size="sm" onClick={onConnections}>{tr("查看连接")}<ChevronRight data-icon="inline-end" />
             </Button>
@@ -778,71 +562,10 @@ export function Dashboard({
           {telemetry?.stale && <CardFooter className="text-xs text-muted-foreground">{tr("显示最近一次采样")}</CardFooter>}
         </Card>
 
-        <Card className="min-h-0 min-w-0 gap-3 p-4 max-lg:max-h-[24rem]">
-          <CardHeader className="shrink-0">
-            <div className="flex items-center gap-2">
-              <Layers className="size-4 text-primary" />
-              <CardTitle>{tr("分组")}</CardTitle>
-              <Badge variant="default" className="mono">
-                {groups.length}
-              </Badge>
-            </div>
-            <Button variant="secondary" size="sm" onClick={onNodes}>{tr("查看分组")}<ChevronRight data-icon="inline-end" />
-            </Button>
-          </CardHeader>
-
-          {groups.length > 0 ? (
-            <div className="air-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
-              {groups.map(group => {
-                const sourceName = sources.find(source => source.id === group.sourceId)?.name
-                const memberCount = (group.memberNames ?? group.members).length
-                const isSelected = Boolean(outboundGroupName && group.name === outboundGroupName)
-                return (
-                  <button
-                    key={group.sourceId + ':' + group.name}
-                    type="button"
-                    onClick={() => (onOpenGroup ? onOpenGroup(group.sourceId, group.name) : onNodes())}
-                    className={cn(
-                      'group flex w-full shrink-0 cursor-pointer flex-col gap-1 rounded-[8px] border px-3 py-2.5 text-left outline-none transition-[transform,color,background-color,border-color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring/60 active:scale-[0.985]',
-                      isSelected
-                        ? 'border-accent-border/45 bg-accent-soft/65 hover:border-primary/50 hover:bg-accent-soft'
-                        : 'border-border bg-muted/55 hover:border-accent-border hover:bg-accent-soft/45 dark:bg-[#252730]',
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <strong
-                        className={cn(
-                          'truncate text-xs font-semibold transition-colors group-hover:text-primary',
-                          isSelected ? 'text-primary' : 'text-foreground',
-                        )}
-                        title={group.name}
-                      >
-                        {group.name}
-                      </strong>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {group.strategy && (
-                          <Badge variant={isSelected ? 'accent' : 'default'}>
-                            {group.strategy}
-                          </Badge>
-                        )}
-                        <ChevronRight className="size-3.5 text-muted-foreground/70 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-primary" />
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="truncate">{sourceName ?? tr('订阅分组')}</span>
-                      <span className="mono shrink-0">{memberCount}{tr(" 个成员")}</span>
-                    </div>
-                  </button>
-                )
-              })}
-            </div>
-          ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-1 rounded-[8px] border border-dashed border-border-subtle bg-muted/20 py-6 text-center">
-              <span className="text-xs font-medium text-foreground">{tr("暂无订阅分组")}</span>
-              <span className="text-[12px] text-muted-foreground">{tr("导入订阅后显示可用策略组")}</span>
-            </div>
-          )}
-        </Card>
+        <aside className="grid min-h-0 min-w-0 grid-rows-[minmax(0,1.14fr)_minmax(0,1fr)] gap-3">
+          <ServiceConnectivityCard monitor={websites} onError={onError} />
+          <SubscriptionCard key={visitKey} store={store} sources={subscriptionSources} current={sourceId} onOpen={onSubscriptions} onError={onError} />
+        </aside>
       </div>
     </section>
   )
